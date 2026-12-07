@@ -253,7 +253,7 @@ fun StudioScreen(
                     }
 
                     // Top-Center Floating Status Toast Pill
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = !state.statusMessage.isNullOrBlank(),
                         enter = fadeIn(tween(160)) + slideInVertically { -it },
                         exit = fadeOut(tween(180)) + slideOutVertically { -it },
@@ -270,7 +270,7 @@ fun StudioScreen(
                         animationSpec = tween(180, easing = FastOutSlowInEasing),
                         label = "editBarBottomPad"
                     )
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = isEditMode,
                         enter = fadeIn(tween(180)) + slideInVertically(
                             animationSpec = spring(
@@ -291,7 +291,7 @@ fun StudioScreen(
                     }
 
                     // Bottom Sliding Timeline Drawer (GPU-composited translationY + alpha)
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = state.timelineExpanded,
                         enter = slideInVertically(
                             initialOffsetY = { it },
@@ -329,7 +329,7 @@ fun StudioScreen(
                     }
 
                     // Right Sliding Inspector Drawer (GPU-composited translationX + alpha)
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = state.inspectorExpanded,
                         enter = slideInHorizontally(
                             initialOffsetX = { it },
