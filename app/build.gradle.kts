@@ -103,7 +103,7 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    val filamentVersion = "1.76.0"
+    val filamentVersion = "1.69.5"
     implementation("com.google.android.filament:filament-android:$filamentVersion")
     implementation("com.google.android.filament:gltfio-android:$filamentVersion")
     implementation("com.google.android.filament:filament-utils-android:$filamentVersion")
