@@ -77,6 +77,7 @@ import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ThemePreset
 import com.logosforgestudios.romodel.engine.scene.UnitSystem
 import com.logosforgestudios.romodel.nativebridge.NativeMeshEngine
+import com.logosforgestudios.romodel.ui.theme.RoModelIcons
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
@@ -105,7 +106,7 @@ private enum class SettingsCategory(
     SYSTEM_MEMORY(
         title = "System & Memory",
         subtitle = "Heap, RAM, native C++17 & display",
-        icon = Icons.Rounded.Memory
+        icon = RoModelIcons.RamChip
     )
 }
 
@@ -399,10 +400,16 @@ private fun VideoGraphicsPane(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 backendOptions.forEach { (engine, label) ->
+                    val apiIcon = when (engine) {
+                        RenderEngine.FILAMENT_VULKAN -> RoModelIcons.Vulkan
+                        RenderEngine.FILAMENT_OPENGL -> RoModelIcons.OpenGlEs
+                        RenderEngine.FILAMENT_AUTO -> RoModelIcons.AutoGpu
+                    }
                     SettingsChoiceChip(
                         label = label,
                         selected = settings.renderEngine == engine,
-                        onClick = { onSettingsChanged(settings.copy(renderEngine = engine)) }
+                        onClick = { onSettingsChanged(settings.copy(renderEngine = engine)) },
+                        icon = apiIcon
                     )
                 }
             }
@@ -425,7 +432,8 @@ private fun VideoGraphicsPane(
                     SettingsChoiceChip(
                         label = "$label ($previewW × $previewH)",
                         selected = isSelected,
-                        onClick = { onSettingsChanged(settings.copy(renderScale = scale)) }
+                        onClick = { onSettingsChanged(settings.copy(renderScale = scale)) },
+                        icon = RoModelIcons.Resolution
                     )
                 }
             }
@@ -465,7 +473,8 @@ private fun VideoGraphicsPane(
                     SettingsChoiceChip(
                         label = label,
                         selected = settings.shadowMapSize == size,
-                        onClick = { onSettingsChanged(settings.copy(shadowMapSize = size)) }
+                        onClick = { onSettingsChanged(settings.copy(shadowMapSize = size)) },
+                        icon = RoModelIcons.ShadowMap
                     )
                 }
             }
@@ -1111,8 +1120,10 @@ private fun SettingsCard(
 private fun SettingsChoiceChip(
     label: String,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    icon: ImageVector? = null
 ) {
+    val leadIcon = icon ?: if (selected) Icons.Rounded.Check else null
     FilterChip(
         selected = selected,
         onClick = onClick,
@@ -1123,10 +1134,10 @@ private fun SettingsChoiceChip(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             )
         },
-        leadingIcon = if (selected) {
+        leadingIcon = if (leadIcon != null) {
             {
                 Icon(
-                    imageVector = Icons.Rounded.Check,
+                    imageVector = leadIcon,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp)
                 )

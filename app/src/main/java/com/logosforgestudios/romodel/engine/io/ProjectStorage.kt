@@ -336,19 +336,6 @@ object ProjectStorage {
     // -------------------------------------------------------------------------
 
     private fun buildBlankTemplate(metadata: ProjectMetadata): StudioScene {
-        val studioCube = SceneNode(
-            id = UUID.randomUUID().toString(),
-            name = "Studio Cube",
-            type = NodeType.MESH,
-            transform = Transform(position = Vec3(0.0f, 0.6f, 0.0f)),
-            mesh = PrimitiveGenerator.createBeveledBox(1.2f, 1.2f, 1.2f, bevel = 0.03f),
-            material = MaterialData(
-                name = "StudioCubePBR",
-                baseColor = floatArrayOf(0.76f, 0.80f, 0.86f, 1.0f),
-                metallic = 0.35f,
-                roughness = 0.25f
-            )
-        )
         val keyLight = SceneNode(
             id = UUID.randomUUID().toString(),
             name = "Key Sun",
@@ -387,7 +374,7 @@ object ProjectStorage {
         )
         return StudioScene(
             metadata = metadata,
-            nodes = listOf(studioCube, keyLight, skyFill, camera),
+            nodes = listOf(keyLight, skyFill, camera),
             ambientColor = floatArrayOf(0.20f, 0.22f, 0.26f),
             backgroundColor = floatArrayOf(0.11f, 0.12f, 0.15f)
         )

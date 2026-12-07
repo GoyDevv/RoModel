@@ -97,6 +97,7 @@ import com.logosforgestudios.romodel.engine.render.ViewportView
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
+import com.logosforgestudios.romodel.ui.theme.RoModelIcons
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import kotlinx.coroutines.delay
 
@@ -947,19 +948,19 @@ private fun FloatingToolRail(
                 onClick = { onSelectGizmo(GizmoTool.SELECT) }
             )
             FloatingRailIconButton(
-                icon = Icons.Rounded.OpenWith,
+                icon = RoModelIcons.GizmoMove,
                 contentDescription = "Move",
                 selected = gizmoTool == GizmoTool.MOVE,
                 onClick = { onSelectGizmo(GizmoTool.MOVE) }
             )
             FloatingRailIconButton(
-                icon = Icons.Rounded.Autorenew,
+                icon = RoModelIcons.GizmoRotate,
                 contentDescription = "Rotate",
                 selected = gizmoTool == GizmoTool.ROTATE,
                 onClick = { onSelectGizmo(GizmoTool.ROTATE) }
             )
             FloatingRailIconButton(
-                icon = Icons.Rounded.OpenInFull,
+                icon = RoModelIcons.GizmoScale,
                 contentDescription = "Scale",
                 selected = gizmoTool == GizmoTool.SCALE,
                 onClick = { onSelectGizmo(GizmoTool.SCALE) }

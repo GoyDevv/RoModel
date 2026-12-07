@@ -721,13 +721,18 @@ private class FilamentSession private constructor(
             }
             activeLightEntities.clear()
 
+            view.shadowType = View.ShadowType.PCF
             val shadowOpts = LightManager.ShadowOptions().apply {
                 mapSize = clampedShadowMapSize
-                constantBias = 0.002f
-                normalBias = 1.25f
-                shadowNearHint = 0.25f
-                shadowFarHint = 30f
+                constantBias = 0.006f
+                normalBias = 2.2f
+                polygonOffsetConstant = 1.8f
+                polygonOffsetSlope = 3.2f
+                shadowNearHint = 0.5f
+                shadowFarHint = 24f
                 stable = true
+                lispsm = false
+                screenSpaceContactShadows = false
             }
 
             val isMatCap = shadingMode == ShadingMode.MATCAP

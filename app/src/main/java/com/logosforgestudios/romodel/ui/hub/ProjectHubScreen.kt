@@ -220,7 +220,7 @@ fun ProjectHubScreen(
                 activeFilter = activeFilter,
                 settings = settings,
                 onFilterSelected = { activeFilter = it },
-                onNewProjectClick = { createDialogTemplate = "Studio Turntable" },
+                onNewProjectClick = { createDialogTemplate = "Blank" },
                 onCycleTheme = {
                     val nextPreset = when (settings.themePreset) {
                         ThemePreset.DYNAMIC_MATERIAL_YOU -> ThemePreset.STUDIO_DARK
@@ -327,7 +327,7 @@ fun ProjectHubScreen(
                                     searchQuery = ""
                                     activeFilter = HubFilter.ALL
                                 },
-                                onCreateProject = { createDialogTemplate = "Studio Turntable" },
+                                onCreateProject = { createDialogTemplate = "Blank" },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 240.dp)
