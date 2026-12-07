@@ -2,6 +2,7 @@ package com.logosforgestudios.rublend.engine.scene
 
 import com.logosforgestudios.rublend.engine.math.AABB
 import com.logosforgestudios.rublend.engine.math.Mat4
+import com.logosforgestudios.rublend.engine.math.Quat
 import com.logosforgestudios.rublend.engine.math.Vec3
 import com.logosforgestudios.rublend.nativebridge.NativeMeshEngine
 import java.util.UUID
@@ -77,7 +78,7 @@ data class Transform(
     val rotationDeg: Vec3 = Vec3.ZERO,
     val scale: Vec3 = Vec3.ONE
 ) {
-    fun toMatrix(): Mat4 = Mat4.fromTRS(position, Quat.fromEulerDeg(rotationDeg), scale)
+    fun toMatrix(): Mat4 = Mat4.fromTRS(position, Quat.fromEulerDegrees(rotationDeg.x, rotationDeg.y, rotationDeg.z), scale)
 
     fun deepCopy(): Transform = Transform(
         position = Vec3(position.x, position.y, position.z),
