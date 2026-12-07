@@ -183,7 +183,17 @@ object ProjectStorage {
             outlineThickness = prefs.getFloat("outlineThickness", defaults.outlineThickness),
             showStatsOverlay = prefs.getBoolean("showStatsOverlay", defaults.showStatsOverlay),
             renderScale = prefs.getFloat("renderScale", defaults.renderScale),
-            shadowMapSize = prefs.getInt("shadowMapSize", defaults.shadowMapSize)
+            shadowMapSize = prefs.getInt("shadowMapSize", defaults.shadowMapSize),
+            hdrQuality = parseEnum(prefs.getString("hdrQuality", null), defaults.hdrQuality),
+            shadowType = parseEnum(prefs.getString("shadowType", null), defaults.shadowType),
+            msaaSamples = prefs.getInt("msaaSamples", defaults.msaaSamples),
+            taaEnabled = prefs.getBoolean("taaEnabled", defaults.taaEnabled),
+            fxaaEnabled = prefs.getBoolean("fxaaEnabled", defaults.fxaaEnabled),
+            ditheringEnabled = prefs.getBoolean("ditheringEnabled", defaults.ditheringEnabled),
+            aoQuality = parseEnum(prefs.getString("aoQuality", null), defaults.aoQuality),
+            ssrEnabled = prefs.getBoolean("ssrEnabled", defaults.ssrEnabled),
+            guardBandEnabled = prefs.getBoolean("guardBandEnabled", defaults.guardBandEnabled),
+            frustumCullingEnabled = prefs.getBoolean("frustumCullingEnabled", defaults.frustumCullingEnabled)
         )
     }
 
@@ -211,6 +221,16 @@ object ProjectStorage {
             .putBoolean("showStatsOverlay", settings.showStatsOverlay)
             .putFloat("renderScale", settings.renderScale)
             .putInt("shadowMapSize", settings.shadowMapSize)
+            .putString("hdrQuality", settings.hdrQuality.name)
+            .putString("shadowType", settings.shadowType.name)
+            .putInt("msaaSamples", settings.msaaSamples)
+            .putBoolean("taaEnabled", settings.taaEnabled)
+            .putBoolean("fxaaEnabled", settings.fxaaEnabled)
+            .putBoolean("ditheringEnabled", settings.ditheringEnabled)
+            .putString("aoQuality", settings.aoQuality.name)
+            .putBoolean("ssrEnabled", settings.ssrEnabled)
+            .putBoolean("guardBandEnabled", settings.guardBandEnabled)
+            .putBoolean("frustumCullingEnabled", settings.frustumCullingEnabled)
             .apply()
     }
 

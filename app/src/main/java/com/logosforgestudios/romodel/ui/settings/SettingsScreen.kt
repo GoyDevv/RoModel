@@ -72,6 +72,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.logosforgestudios.romodel.engine.scene.FilamentQuality
+import com.logosforgestudios.romodel.engine.scene.FilamentShadowType
 import com.logosforgestudios.romodel.engine.scene.RenderEngine
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ThemePreset
@@ -369,11 +371,34 @@ private fun VideoGraphicsPane(
             60 to "60 FPS"
         )
     }
-    val shadowOptions = remember {
+    val qualityOptions = remember {
         listOf(
-            512 to "Low (512)",
-            1024 to "Medium (1024)",
-            2048 to "High (2048)"
+            FilamentQuality.LOW to "Low",
+            FilamentQuality.MEDIUM to "Medium",
+            FilamentQuality.HIGH to "High",
+            FilamentQuality.ULTRA to "Ultra"
+        )
+    }
+    val shadowTypeOptions = remember {
+        listOf(
+            FilamentShadowType.PCF to "PCF",
+            FilamentShadowType.VSM to "VSM",
+            FilamentShadowType.DPCF to "DPCF",
+            FilamentShadowType.PCSS to "PCSS"
+        )
+    }
+    val shadowMapOptions = remember {
+        listOf(
+            512 to "512",
+            1024 to "1024",
+            2048 to "2048"
+        )
+    }
+    val msaaOptions = remember {
+        listOf(
+            0 to "Off",
+            2 to "2x",
+            4 to "4x"
         )
     }
 
@@ -386,7 +411,7 @@ private fun VideoGraphicsPane(
     ) {
         SettingsPaneHeader(
             title = "Video & Graphics",
-            subtitle = "Configure PBR rendering backend, viewport resolution scale, frame pacing, and shadow maps."
+            subtitle = "Configure PBR rendering backend, viewport resolution scale, frame pacing, and global Filament pipeline options."
         )
 
         // Graphics Backend
@@ -459,17 +484,65 @@ private fun VideoGraphicsPane(
             }
         }
 
-        // Shadow Map Quality
+        // HDR Color Buffer Quality
         SettingsCard(
-            title = "Shadow Map Quality",
-            subtitle = "Higher resolution yields crisper real-time shadows at higher GPU cost."
+            title = "HDR Color Buffer Quality",
+            subtitle = "Precision of the floating-point HDR render target used for lighting and post-processing."
         ) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                shadowOptions.forEach { (size, label) ->
+                qualityOptions.forEach { (quality, label) ->
+                    SettingsChoiceChip(
+                        label = label,
+                        selected = settings.hdrQuality == quality,
+                        onClick = { onSettingsChanged(settings.copy(hdrQuality = quality)) }
+                    )
+                }
+            }
+        }
+
+        // Shadows
+        SettingsCard(
+            title = "Shadows",
+            subtitle = "Configure Filament shadow filtering algorithm and shadow map resolution."
+        ) {
+            Text(
+                text = "Shadow Type",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                shadowTypeOptions.forEach { (type, label) ->
+                    SettingsChoiceChip(
+                        label = label,
+                        selected = settings.shadowType == type,
+                        onClick = { onSettingsChanged(settings.copy(shadowType = type)) }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            Text(
+                text = "Shadow Map Size",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                shadowMapOptions.forEach { (size, label) ->
                     SettingsChoiceChip(
                         label = label,
                         selected = settings.shadowMapSize == size,
@@ -478,6 +551,104 @@ private fun VideoGraphicsPane(
                     )
                 }
             }
+        }
+
+        // Anti-Aliasing & Post-Pipeline
+        SettingsCard(
+            title = "Anti-Aliasing & Post-Pipeline",
+            subtitle = "Control hardware MSAA, post-process anti-aliasing, and temporal dithering."
+        ) {
+            Text(
+                text = "MSAA",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                msaaOptions.forEach { (samples, label) ->
+                    SettingsChoiceChip(
+                        label = label,
+                        selected = settings.msaaSamples == samples,
+                        onClick = { onSettingsChanged(settings.copy(msaaSamples = samples)) }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            SettingsInlineToggleRow(
+                title = "FXAA",
+                subtitle = "Fast approximate anti-aliasing pass for smoothing high-contrast edges",
+                checked = settings.fxaaEnabled,
+                onCheckedChange = { checked -> onSettingsChanged(settings.copy(fxaaEnabled = checked)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SettingsInlineToggleRow(
+                title = "TAA (Temporal AA)",
+                subtitle = "Temporal anti-aliasing using sub-pixel jitter and frame history reprojection",
+                checked = settings.taaEnabled,
+                onCheckedChange = { checked -> onSettingsChanged(settings.copy(taaEnabled = checked)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SettingsInlineToggleRow(
+                title = "Temporal Dithering",
+                subtitle = "Reduce color banding in smooth gradients and dark studio backdrops",
+                checked = settings.ditheringEnabled,
+                onCheckedChange = { checked -> onSettingsChanged(settings.copy(ditheringEnabled = checked)) }
+            )
+        }
+
+        // Ambient Occlusion & Reflections
+        SettingsCard(
+            title = "Ambient Occlusion & Reflections",
+            subtitle = "Configure screen-space occlusion quality, reflections, and culling optimizations."
+        ) {
+            Text(
+                text = "AO Quality",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                qualityOptions.forEach { (quality, label) ->
+                    SettingsChoiceChip(
+                        label = label,
+                        selected = settings.aoQuality == quality,
+                        onClick = { onSettingsChanged(settings.copy(aoQuality = quality)) }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            SettingsInlineToggleRow(
+                title = "Screen-Space Reflections (SSR)",
+                subtitle = "Enable real-time glossy screen-space reflections across PBR materials",
+                checked = settings.ssrEnabled,
+                onCheckedChange = { checked -> onSettingsChanged(settings.copy(ssrEnabled = checked)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SettingsInlineToggleRow(
+                title = "Guard Band",
+                subtitle = "Render an extended border margin to reduce screen-edge SSAO and SSR artifacts",
+                checked = settings.guardBandEnabled,
+                onCheckedChange = { checked -> onSettingsChanged(settings.copy(guardBandEnabled = checked)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SettingsInlineToggleRow(
+                title = "Frustum Culling",
+                subtitle = "Skip rendering objects outside the active camera view frustum",
+                checked = settings.frustumCullingEnabled,
+                onCheckedChange = { checked -> onSettingsChanged(settings.copy(frustumCullingEnabled = checked)) }
+            )
         }
 
         // Show Live FPS & Stats Overlay

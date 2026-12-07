@@ -120,6 +120,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
+import com.logosforgestudios.romodel.engine.scene.FilamentAoType
+import com.logosforgestudios.romodel.engine.scene.FilamentBloomBlendMode
+import com.logosforgestudios.romodel.engine.scene.FilamentQuality
+import com.logosforgestudios.romodel.engine.scene.FilamentShadowType
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.LightData
 import com.logosforgestudios.romodel.engine.scene.LightKind
@@ -130,6 +134,7 @@ import com.logosforgestudios.romodel.engine.scene.SceneNode
 import com.logosforgestudios.romodel.engine.scene.SculptBrush
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
+import com.logosforgestudios.romodel.ui.theme.RoModelIcons
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -1180,8 +1185,62 @@ private fun CollapsibleSection(
 }
 
 // ============================================================================
-// 3. POST-PROCESSING COLLAPSIBLE SECTIONS
+// 3. POST-PROCESSING COLLAPSIBLE SECTIONS (100% FILAMENT 1.69.5 PIPELINE)
 // ============================================================================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> CompactChoiceChips(
+    label: String,
+    options: List<Pair<T, String>>,
+    selectedValue: T,
+    enabled: Boolean = true,
+    useSecondaryContainer: Boolean = true,
+    onSelect: (T) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            }
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            options.forEach { (value, text) ->
+                val selected = selectedValue == value
+                FilterChip(
+                    selected = selected,
+                    enabled = enabled,
+                    onClick = { onSelect(value) },
+                    label = { Text(text, style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = if (useSecondaryContainer) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        },
+                        selectedLabelColor = if (useSecondaryContainer) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        }
+                    ),
+                    modifier = Modifier.height(26.dp)
+                )
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1204,70 +1263,101 @@ private fun PostProcessAccordionContent(
             ToneMappingMode.ACES_FILMIC to "ACES Filmic",
             ToneMappingMode.AGX to "AgX",
             ToneMappingMode.FILMIC to "Filmic",
+            ToneMappingMode.PBR_NEUTRAL to "PBR Neutral",
+            ToneMappingMode.GT7 to "GT7",
+            ToneMappingMode.GENERIC to "Generic",
             ToneMappingMode.LINEAR to "Linear"
         )
     }
+    val qualityLevels = remember {
+        listOf(
+            FilamentQuality.LOW to "Low",
+            FilamentQuality.MEDIUM to "Medium",
+            FilamentQuality.HIGH to "High",
+            FilamentQuality.ULTRA to "Ultra"
+        )
+    }
+    val bloomBlendModes = remember {
+        listOf(
+            FilamentBloomBlendMode.ADD to "ADD",
+            FilamentBloomBlendMode.INTERPOLATE to "INTERPOLATE"
+        )
+    }
+    val aoTypes = remember {
+        listOf(
+            FilamentAoType.SAO to "SAO",
+            FilamentAoType.GTAO to "GTAO"
+        )
+    }
+    val aoResolutions = remember {
+        listOf(
+            0.5f to "0.5x Half",
+            1.0f to "1.0x Full"
+        )
+    }
+    val shadowTypes = remember {
+        listOf(
+            FilamentShadowType.PCF to "PCF",
+            FilamentShadowType.VSM to "VSM",
+            FilamentShadowType.DPCF to "DPCF",
+            FilamentShadowType.PCSS to "PCSS"
+        )
+    }
+    val msaaCounts = remember {
+        listOf(
+            2 to "2x",
+            4 to "4x"
+        )
+    }
 
-    // 1. Environment & Sky
+    // 1. Environment & Sky (expanded by default)
     CollapsibleSection(
         title = "Environment & Sky",
         icon = Icons.Rounded.Public,
         initiallyExpanded = true
     ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            envPresets.forEach { (preset, label) ->
-                val selected = postProcess.environmentPreset == preset
-                FilterChip(
-                    selected = selected,
-                    onClick = { onApplyEnvironmentPreset(preset) },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    ),
-                    modifier = Modifier.height(28.dp)
-                )
-            }
-        }
+        CompactChoiceChips(
+            label = "Environment Preset",
+            options = envPresets,
+            selectedValue = postProcess.environmentPreset,
+            useSecondaryContainer = false,
+            onSelect = onApplyEnvironmentPreset
+        )
         LabeledCompactSlider(
-            label = "Ambient Intensity",
+            label = "Ambient IBL Intensity",
             value = postProcess.ambientIntensity.coerceIn(0f, 3.0f),
             valueRange = 0f..3.0f,
             valueText = String.format(Locale.US, "%.2f", postProcess.ambientIntensity),
             onValueChange = { v -> onUpdatePostProcess { it.copy(ambientIntensity = v) } }
         )
+        CompactSwitchRow(
+            label = "Show Skybox",
+            checked = postProcess.showSkybox,
+            enabled = true,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(showSkybox = checked) } }
+        )
     }
 
-    // 2. Tone Mapping & Color
+    // 2. Tone Mapping & Color Grading (expanded by default)
     CollapsibleSection(
-        title = "Tone Mapping & Color",
+        title = "Tone Mapping & Color Grading",
         icon = Icons.Rounded.ColorLens,
         initiallyExpanded = true
     ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            toneMappers.forEach { (mode, label) ->
-                val selected = postProcess.toneMapping == mode
-                FilterChip(
-                    selected = selected,
-                    enabled = postProcess.enabled,
-                    onClick = { onUpdatePostProcess { it.copy(toneMapping = mode) } },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    ),
-                    modifier = Modifier.height(28.dp)
-                )
-            }
-        }
+        CompactChoiceChips(
+            label = "Tone Mapper",
+            options = toneMappers,
+            selectedValue = postProcess.toneMapping,
+            enabled = postProcess.enabled,
+            onSelect = { mode -> onUpdatePostProcess { it.copy(toneMapping = mode) } }
+        )
+        CompactChoiceChips(
+            label = "Color Grading Quality",
+            options = qualityLevels,
+            selectedValue = postProcess.colorGradingQuality,
+            enabled = postProcess.enabled,
+            onSelect = { q -> onUpdatePostProcess { it.copy(colorGradingQuality = q) } }
+        )
         LabeledCompactSlider(
             label = "Exposure",
             value = postProcess.exposure.coerceIn(0.2f, 3.0f),
@@ -1293,99 +1383,510 @@ private fun PostProcessAccordionContent(
             onValueChange = { v -> onUpdatePostProcess { it.copy(saturation = v) } }
         )
         LabeledCompactSlider(
-            label = "Temperature",
+            label = "Vibrance",
+            value = postProcess.vibrance.coerceIn(0.0f, 2.0f),
+            valueRange = 0.0f..2.0f,
+            valueText = "${(postProcess.vibrance * 100).roundToInt()}%",
+            enabled = postProcess.enabled,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(vibrance = v) } }
+        )
+        LabeledCompactSlider(
+            label = "White Balance Temperature",
             value = postProcess.temperature.coerceIn(-1.0f, 1.0f),
             valueRange = -1.0f..1.0f,
             valueText = String.format(Locale.US, "%+.2f", postProcess.temperature),
             enabled = postProcess.enabled,
             onValueChange = { v -> onUpdatePostProcess { it.copy(temperature = v) } }
         )
+        LabeledCompactSlider(
+            label = "White Balance Tint",
+            value = postProcess.tint.coerceIn(-1.0f, 1.0f),
+            valueRange = -1.0f..1.0f,
+            valueText = String.format(Locale.US, "%+.2f", postProcess.tint),
+            enabled = postProcess.enabled,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(tint = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Night Adaptation",
+            value = postProcess.nightAdaptation.coerceIn(0.0f, 1.0f),
+            valueRange = 0.0f..1.0f,
+            valueText = "${(postProcess.nightAdaptation * 100).roundToInt()}%",
+            enabled = postProcess.enabled,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(nightAdaptation = v) } }
+        )
+        CompactSwitchRow(
+            label = "Luminance Scaling",
+            checked = postProcess.luminanceScaling,
+            enabled = postProcess.enabled,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(luminanceScaling = checked) } }
+        )
+        CompactSwitchRow(
+            label = "Gamut Mapping",
+            checked = postProcess.gamutMapping,
+            enabled = postProcess.enabled,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(gamutMapping = checked) } }
+        )
     }
 
-    // 3. Bloom & SSAO
+    // 3. Bloom & Lens Flare (collapsed by default)
     CollapsibleSection(
-        title = "Bloom & SSAO",
-        icon = Icons.Rounded.BlurOn,
+        title = "Bloom & Lens Flare",
+        icon = Icons.Rounded.AutoAwesome,
         initiallyExpanded = false
     ) {
+        val bloomActive = postProcess.enabled && postProcess.bloomEnabled
+        val flareActive = bloomActive && postProcess.bloomLensFlare
+
         CompactSwitchRow(
-            label = "Bloom",
+            label = "Bloom Enabled",
             checked = postProcess.bloomEnabled,
             enabled = postProcess.enabled,
             onCheckedChange = { checked -> onUpdatePostProcess { it.copy(bloomEnabled = checked) } }
         )
         LabeledCompactSlider(
-            label = "Bloom Strength",
+            label = "Strength",
             value = postProcess.bloomStrength.coerceIn(0f, 1.2f),
             valueRange = 0f..1.2f,
             valueText = String.format(Locale.US, "%.2f", postProcess.bloomStrength),
-            enabled = postProcess.enabled && postProcess.bloomEnabled,
+            enabled = bloomActive,
             onValueChange = { v -> onUpdatePostProcess { it.copy(bloomStrength = v) } }
         )
         CompactSwitchRow(
             label = "Highlight Threshold",
             checked = postProcess.bloomThreshold,
-            enabled = postProcess.enabled && postProcess.bloomEnabled,
+            enabled = bloomActive,
             onCheckedChange = { checked -> onUpdatePostProcess { it.copy(bloomThreshold = checked) } }
+        )
+        LabeledCompactSlider(
+            label = "Highlight",
+            value = postProcess.bloomHighlight.coerceIn(10f, 2000f),
+            valueRange = 10f..2000f,
+            valueText = String.format(Locale.US, "%.0f", postProcess.bloomHighlight),
+            enabled = bloomActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(bloomHighlight = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Levels",
+            value = postProcess.bloomLevels.coerceIn(3, 11).toFloat(),
+            valueRange = 3f..11f,
+            valueText = "${postProcess.bloomLevels}",
+            enabled = bloomActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(bloomLevels = v.roundToInt().coerceIn(3, 11)) } }
+        )
+        LabeledCompactSlider(
+            label = "Resolution",
+            value = postProcess.bloomResolution.coerceIn(180, 720).toFloat(),
+            valueRange = 180f..720f,
+            valueText = "${postProcess.bloomResolution} px",
+            enabled = bloomActive,
+            onValueChange = { v ->
+                val snapped = ((v / 20f).roundToInt() * 20).coerceIn(180, 720)
+                onUpdatePostProcess { it.copy(bloomResolution = snapped) }
+            }
+        )
+        CompactChoiceChips(
+            label = "Bloom Quality",
+            options = qualityLevels,
+            selectedValue = postProcess.bloomQuality,
+            enabled = bloomActive,
+            onSelect = { q -> onUpdatePostProcess { it.copy(bloomQuality = q) } }
+        )
+        CompactChoiceChips(
+            label = "Blend Mode",
+            options = bloomBlendModes,
+            selectedValue = postProcess.bloomBlendMode,
+            enabled = bloomActive,
+            onSelect = { mode -> onUpdatePostProcess { it.copy(bloomBlendMode = mode) } }
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         CompactSwitchRow(
-            label = "Ambient Occlusion (SSAO)",
+            label = "Lens Flare",
+            checked = postProcess.bloomLensFlare,
+            enabled = bloomActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(bloomLensFlare = checked) } }
+        )
+        CompactSwitchRow(
+            label = "Starburst",
+            checked = postProcess.bloomStarburst,
+            enabled = flareActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(bloomStarburst = checked) } }
+        )
+        LabeledCompactSlider(
+            label = "Chromatic Aberration",
+            value = postProcess.bloomChromaticAberration.coerceIn(0f, 0.05f),
+            valueRange = 0f..0.05f,
+            valueText = String.format(Locale.US, "%.3f", postProcess.bloomChromaticAberration),
+            enabled = flareActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(bloomChromaticAberration = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Ghost Count",
+            value = postProcess.bloomGhostCount.coerceIn(0, 8).toFloat(),
+            valueRange = 0f..8f,
+            valueText = "${postProcess.bloomGhostCount}",
+            enabled = flareActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(bloomGhostCount = v.roundToInt().coerceIn(0, 8)) } }
+        )
+        LabeledCompactSlider(
+            label = "Halo Radius",
+            value = postProcess.bloomHaloRadius.coerceIn(0.05f, 1.0f),
+            valueRange = 0.05f..1.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.bloomHaloRadius),
+            enabled = flareActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(bloomHaloRadius = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Halo Thickness",
+            value = postProcess.bloomHaloThickness.coerceIn(0.01f, 0.5f),
+            valueRange = 0.01f..0.5f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.bloomHaloThickness),
+            enabled = flareActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(bloomHaloThickness = v) } }
+        )
+    }
+
+    // 4. Ambient Occlusion (SSAO / GTAO) (collapsed by default)
+    CollapsibleSection(
+        title = "Ambient Occlusion (SSAO / GTAO)",
+        icon = Icons.Rounded.BlurOn,
+        initiallyExpanded = false
+    ) {
+        val aoActive = postProcess.enabled && postProcess.ssaoEnabled
+        val selectedAoRes = if (postProcess.ssaoResolution >= 0.75f) 1.0f else 0.5f
+
+        CompactSwitchRow(
+            label = "Ambient Occlusion Enabled",
             checked = postProcess.ssaoEnabled,
             enabled = postProcess.enabled,
             onCheckedChange = { checked -> onUpdatePostProcess { it.copy(ssaoEnabled = checked) } }
         )
+        CompactChoiceChips(
+            label = "AO Type",
+            options = aoTypes,
+            selectedValue = postProcess.aoType,
+            enabled = aoActive,
+            onSelect = { type -> onUpdatePostProcess { it.copy(aoType = type) } }
+        )
+        CompactChoiceChips(
+            label = "Quality",
+            options = qualityLevels,
+            selectedValue = postProcess.ssaoQuality,
+            enabled = aoActive,
+            onSelect = { q -> onUpdatePostProcess { it.copy(ssaoQuality = q) } }
+        )
+        CompactChoiceChips(
+            label = "Low-Pass Filter",
+            options = qualityLevels,
+            selectedValue = postProcess.ssaoLowPassFilter,
+            enabled = aoActive,
+            onSelect = { q -> onUpdatePostProcess { it.copy(ssaoLowPassFilter = q) } }
+        )
+        CompactChoiceChips(
+            label = "Upsampling",
+            options = qualityLevels,
+            selectedValue = postProcess.ssaoUpsampling,
+            enabled = aoActive,
+            onSelect = { q -> onUpdatePostProcess { it.copy(ssaoUpsampling = q) } }
+        )
         LabeledCompactSlider(
-            label = "SSAO Radius",
+            label = "Radius",
             value = postProcess.ssaoRadius.coerceIn(0.05f, 1.5f),
             valueRange = 0.05f..1.5f,
             valueText = String.format(Locale.US, "%.2f m", postProcess.ssaoRadius),
-            enabled = postProcess.enabled && postProcess.ssaoEnabled,
+            enabled = aoActive,
             onValueChange = { v -> onUpdatePostProcess { it.copy(ssaoRadius = v) } }
         )
         LabeledCompactSlider(
-            label = "SSAO Intensity",
+            label = "Intensity",
             value = postProcess.ssaoIntensity.coerceIn(0f, 2.0f),
             valueRange = 0f..2.0f,
             valueText = String.format(Locale.US, "%.2f", postProcess.ssaoIntensity),
-            enabled = postProcess.enabled && postProcess.ssaoEnabled,
+            enabled = aoActive,
             onValueChange = { v -> onUpdatePostProcess { it.copy(ssaoIntensity = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Power",
+            value = postProcess.ssaoPower.coerceIn(0.2f, 4.0f),
+            valueRange = 0.2f..4.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.ssaoPower),
+            enabled = aoActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssaoPower = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Bias",
+            value = postProcess.ssaoBias.coerceIn(0.001f, 0.08f),
+            valueRange = 0.001f..0.08f,
+            valueText = String.format(Locale.US, "%.3f", postProcess.ssaoBias),
+            enabled = aoActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssaoBias = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Bilateral Threshold",
+            value = postProcess.ssaoBilateralThreshold.coerceIn(0.01f, 0.5f),
+            valueRange = 0.01f..0.5f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.ssaoBilateralThreshold),
+            enabled = aoActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssaoBilateralThreshold = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Min Horizon Angle",
+            value = postProcess.ssaoMinHorizonAngleRad.coerceIn(0.0f, 0.5f),
+            valueRange = 0.0f..0.5f,
+            valueText = String.format(Locale.US, "%.2f rad", postProcess.ssaoMinHorizonAngleRad),
+            enabled = aoActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssaoMinHorizonAngleRad = v) } }
+        )
+        CompactChoiceChips(
+            label = "Resolution",
+            options = aoResolutions,
+            selectedValue = selectedAoRes,
+            enabled = aoActive,
+            onSelect = { res -> onUpdatePostProcess { it.copy(ssaoResolution = res) } }
+        )
+        CompactSwitchRow(
+            label = "Bent Normals",
+            checked = postProcess.ssaoBentNormals,
+            enabled = aoActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(ssaoBentNormals = checked) } }
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        CompactSwitchRow(
+            label = "SSCT Contact Shadows",
+            checked = postProcess.ssctEnabled,
+            enabled = aoActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(ssctEnabled = checked) } }
+        )
+        LabeledCompactSlider(
+            label = "SSCT Intensity",
+            value = postProcess.ssctIntensity.coerceIn(0f, 2.0f),
+            valueRange = 0f..2.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.ssctIntensity),
+            enabled = aoActive && postProcess.ssctEnabled,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssctIntensity = v) } }
         )
     }
 
-    // 4. Vignette & Fog
+    // 5. Depth of Field (DOF) (collapsed by default)
+    CollapsibleSection(
+        title = "Depth of Field (DOF)",
+        icon = Icons.Rounded.Videocam,
+        initiallyExpanded = false
+    ) {
+        val dofActive = postProcess.enabled && postProcess.dofEnabled
+
+        CompactSwitchRow(
+            label = "DOF Enabled",
+            checked = postProcess.dofEnabled,
+            enabled = postProcess.enabled,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(dofEnabled = checked) } }
+        )
+        LabeledCompactSlider(
+            label = "CoC Scale",
+            value = postProcess.dofCocScale.coerceIn(0.1f, 4.0f),
+            valueRange = 0.1f..4.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.dofCocScale),
+            enabled = dofActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(dofCocScale = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Max Aperture Diameter",
+            value = postProcess.dofMaxApertureDiameter.coerceIn(0.001f, 0.05f),
+            valueRange = 0.001f..0.05f,
+            valueText = String.format(Locale.US, "%.3f m", postProcess.dofMaxApertureDiameter),
+            enabled = dofActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(dofMaxApertureDiameter = v) } }
+        )
+        CompactSwitchRow(
+            label = "Native Resolution",
+            checked = postProcess.dofNativeResolution,
+            enabled = dofActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(dofNativeResolution = checked) } }
+        )
+    }
+
+    // 6. Screen-Space Reflections (SSR) (collapsed by default)
+    CollapsibleSection(
+        title = "Screen-Space Reflections (SSR)",
+        icon = Icons.Rounded.AutoFixHigh,
+        initiallyExpanded = false
+    ) {
+        val ssrActive = postProcess.enabled && postProcess.ssrEnabled
+
+        CompactSwitchRow(
+            label = "SSR Enabled",
+            checked = postProcess.ssrEnabled,
+            enabled = postProcess.enabled,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(ssrEnabled = checked) } }
+        )
+        LabeledCompactSlider(
+            label = "Thickness",
+            value = postProcess.ssrThickness.coerceIn(0.01f, 1.0f),
+            valueRange = 0.01f..1.0f,
+            valueText = String.format(Locale.US, "%.2f m", postProcess.ssrThickness),
+            enabled = ssrActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssrThickness = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Bias",
+            value = postProcess.ssrBias.coerceIn(0.001f, 0.1f),
+            valueRange = 0.001f..0.1f,
+            valueText = String.format(Locale.US, "%.3f", postProcess.ssrBias),
+            enabled = ssrActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssrBias = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Max Distance",
+            value = postProcess.ssrMaxDistance.coerceIn(1.0f, 30.0f),
+            valueRange = 1.0f..30.0f,
+            valueText = String.format(Locale.US, "%.1f m", postProcess.ssrMaxDistance),
+            enabled = ssrActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssrMaxDistance = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Stride",
+            value = postProcess.ssrStride.coerceIn(1.0f, 8.0f),
+            valueRange = 1.0f..8.0f,
+            valueText = String.format(Locale.US, "%.1f px", postProcess.ssrStride),
+            enabled = ssrActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(ssrStride = v) } }
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        CompactSwitchRow(
+            label = "Screen-Space Refraction",
+            checked = postProcess.screenSpaceRefraction,
+            enabled = postProcess.enabled,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(screenSpaceRefraction = checked) } }
+        )
+    }
+
+    // 7. Shadows (Filament) (collapsed by default)
+    CollapsibleSection(
+        title = "Shadows (Filament)",
+        icon = RoModelIcons.ShadowMap,
+        initiallyExpanded = false
+    ) {
+        val shadowsActive = postProcess.shadowingEnabled
+
+        CompactSwitchRow(
+            label = "Shadowing Enabled",
+            checked = postProcess.shadowingEnabled,
+            enabled = true,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(shadowingEnabled = checked) } }
+        )
+        CompactChoiceChips(
+            label = "Shadow Type",
+            options = shadowTypes,
+            selectedValue = postProcess.shadowType,
+            enabled = shadowsActive,
+            onSelect = { type -> onUpdatePostProcess { it.copy(shadowType = type) } }
+        )
+        LabeledCompactSlider(
+            label = "Soft Shadow Penumbra Scale",
+            value = postProcess.softShadowPenumbraScale.coerceIn(0.1f, 5.0f),
+            valueRange = 0.1f..5.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.softShadowPenumbraScale),
+            enabled = shadowsActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(softShadowPenumbraScale = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Penumbra Ratio Scale",
+            value = postProcess.softShadowPenumbraRatioScale.coerceIn(0.1f, 5.0f),
+            valueRange = 0.1f..5.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.softShadowPenumbraRatioScale),
+            enabled = shadowsActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(softShadowPenumbraRatioScale = v) } }
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        LabeledCompactSlider(
+            label = "VSM Light Bleed Reduction",
+            value = postProcess.vsmLightBleedReduction.coerceIn(0.0f, 1.0f),
+            valueRange = 0.0f..1.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.vsmLightBleedReduction),
+            enabled = shadowsActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(vsmLightBleedReduction = v) } }
+        )
+        LabeledCompactSlider(
+            label = "VSM Anisotropy",
+            value = postProcess.vsmAnisotropy.coerceIn(0, 8).toFloat(),
+            valueRange = 0f..8f,
+            valueText = "${postProcess.vsmAnisotropy}x",
+            enabled = shadowsActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(vsmAnisotropy = v.roundToInt().coerceIn(0, 8)) } }
+        )
+        CompactSwitchRow(
+            label = "VSM Mipmapping",
+            checked = postProcess.vsmMipmapping,
+            enabled = shadowsActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(vsmMipmapping = checked) } }
+        )
+        CompactSwitchRow(
+            label = "VSM High Precision",
+            checked = postProcess.vsmHighPrecision,
+            enabled = shadowsActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(vsmHighPrecision = checked) } }
+        )
+    }
+
+    // 8. Vignette & Fog (collapsed by default)
     CollapsibleSection(
         title = "Vignette & Fog",
         icon = Icons.Rounded.Vignette,
         initiallyExpanded = false
     ) {
+        val vignetteActive = postProcess.enabled && postProcess.vignetteEnabled
+        val fogActive = postProcess.enabled && postProcess.fogEnabled
+
         CompactSwitchRow(
-            label = "Vignette",
+            label = "Vignette Enabled",
             checked = postProcess.vignetteEnabled,
             enabled = postProcess.enabled,
             onCheckedChange = { checked -> onUpdatePostProcess { it.copy(vignetteEnabled = checked) } }
         )
         LabeledCompactSlider(
-            label = "Vignette Strength",
+            label = "Strength",
             value = postProcess.vignetteStrength.coerceIn(0f, 1.0f),
             valueRange = 0f..1.0f,
             valueText = "${(postProcess.vignetteStrength * 100).roundToInt()}%",
-            enabled = postProcess.enabled && postProcess.vignetteEnabled,
+            enabled = vignetteActive,
             onValueChange = { v -> onUpdatePostProcess { it.copy(vignetteStrength = v) } }
+        )
+        LabeledCompactSlider(
+            label = "MidPoint",
+            value = postProcess.vignetteMidPoint.coerceIn(0f, 1.0f),
+            valueRange = 0f..1.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.vignetteMidPoint),
+            enabled = vignetteActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(vignetteMidPoint = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Roundness",
+            value = postProcess.vignetteRoundness.coerceIn(0f, 1.0f),
+            valueRange = 0f..1.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.vignetteRoundness),
+            enabled = vignetteActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(vignetteRoundness = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Feather",
+            value = postProcess.vignetteFeather.coerceIn(0.05f, 1.0f),
+            valueRange = 0.05f..1.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.vignetteFeather),
+            enabled = vignetteActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(vignetteFeather = v) } }
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         CompactSwitchRow(
-            label = "Atmospheric Fog",
+            label = "Fog Enabled",
             checked = postProcess.fogEnabled,
             enabled = postProcess.enabled,
             onCheckedChange = { checked -> onUpdatePostProcess { it.copy(fogEnabled = checked) } }
         )
         LabeledCompactSlider(
-            label = "Fog Density",
+            label = "Density",
             value = postProcess.fogDensity.coerceIn(0f, 0.3f),
             valueRange = 0f..0.3f,
             valueText = String.format(Locale.US, "%.3f", postProcess.fogDensity),
-            enabled = postProcess.enabled && postProcess.fogEnabled,
+            enabled = fogActive,
             onValueChange = { v -> onUpdatePostProcess { it.copy(fogDensity = v) } }
         )
         LabeledCompactSlider(
@@ -1393,17 +1894,83 @@ private fun PostProcessAccordionContent(
             value = postProcess.fogDistance.coerceIn(0f, 30f),
             valueRange = 0f..30f,
             valueText = String.format(Locale.US, "%.1f m", postProcess.fogDistance),
-            enabled = postProcess.enabled && postProcess.fogEnabled,
+            enabled = fogActive,
             onValueChange = { v -> onUpdatePostProcess { it.copy(fogDistance = v) } }
+        )
+        LabeledCompactSlider(
+            label = "CutOff Distance",
+            value = postProcess.fogCutOffDistance.coerceIn(10f, 2000f),
+            valueRange = 10f..2000f,
+            valueText = String.format(Locale.US, "%.0f m", postProcess.fogCutOffDistance),
+            enabled = fogActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(fogCutOffDistance = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Height",
+            value = postProcess.fogHeight.coerceIn(-10f, 20f),
+            valueRange = -10f..20f,
+            valueText = String.format(Locale.US, "%.1f m", postProcess.fogHeight),
+            enabled = fogActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(fogHeight = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Height Falloff",
+            value = postProcess.fogHeightFalloff.coerceIn(0.05f, 5.0f),
+            valueRange = 0.05f..5.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.fogHeightFalloff),
+            enabled = fogActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(fogHeightFalloff = v) } }
+        )
+        LabeledCompactSlider(
+            label = "Max Opacity",
+            value = postProcess.fogMaxOpacity.coerceIn(0f, 1.0f),
+            valueRange = 0f..1.0f,
+            valueText = "${(postProcess.fogMaxOpacity * 100).roundToInt()}%",
+            enabled = fogActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(fogMaxOpacity = v) } }
+        )
+        CompactSwitchRow(
+            label = "Fog Color From IBL",
+            checked = postProcess.fogColorFromIbl,
+            enabled = fogActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(fogColorFromIbl = checked) } }
+        )
+        LabeledCompactSlider(
+            label = "In-Scattering Start",
+            value = postProcess.fogInScatteringStart.coerceIn(0f, 50f),
+            valueRange = 0f..50f,
+            valueText = String.format(Locale.US, "%.1f m", postProcess.fogInScatteringStart),
+            enabled = fogActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(fogInScatteringStart = v) } }
+        )
+        LabeledCompactSlider(
+            label = "In-Scattering Size",
+            value = postProcess.fogInScatteringSize.coerceIn(-1.0f, 5.0f),
+            valueRange = -1.0f..5.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.fogInScatteringSize),
+            enabled = fogActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(fogInScatteringSize = v) } }
         )
     }
 
-    // 5. Anti-Aliasing
+    // 9. Anti-Aliasing & Pipeline (collapsed by default)
     CollapsibleSection(
-        title = "Anti-Aliasing",
+        title = "Anti-Aliasing & Pipeline",
         icon = Icons.Rounded.HighQuality,
         initiallyExpanded = false
     ) {
+        val msaaActive = postProcess.enabled && postProcess.msaaEnabled
+        val taaActive = postProcess.enabled && postProcess.taaEnabled
+        val selectedMsaa = if (postProcess.msaaSampleCount <= 2) 2 else 4
+
+        CompactChoiceChips(
+            label = "HDR Buffer Quality",
+            options = qualityLevels,
+            selectedValue = postProcess.hdrQuality,
+            enabled = true,
+            onSelect = { q -> onUpdatePostProcess { it.copy(hdrQuality = q) } }
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         CompactSwitchRow(
             label = "FXAA Anti-Aliasing",
             checked = postProcess.fxaaEnabled,
@@ -1411,10 +1978,77 @@ private fun PostProcessAccordionContent(
             onCheckedChange = { checked -> onUpdatePostProcess { it.copy(fxaaEnabled = checked) } }
         )
         CompactSwitchRow(
+            label = "MSAA",
+            checked = postProcess.msaaEnabled,
+            enabled = postProcess.enabled,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(msaaEnabled = checked) } }
+        )
+        CompactChoiceChips(
+            label = "MSAA Sample Count",
+            options = msaaCounts,
+            selectedValue = selectedMsaa,
+            enabled = msaaActive,
+            onSelect = { count -> onUpdatePostProcess { it.copy(msaaSampleCount = count) } }
+        )
+        CompactSwitchRow(
+            label = "MSAA Custom Resolve",
+            checked = postProcess.msaaCustomResolve,
+            enabled = msaaActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(msaaCustomResolve = checked) } }
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        CompactSwitchRow(
+            label = "TAA (Temporal AA)",
+            checked = postProcess.taaEnabled,
+            enabled = postProcess.enabled,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(taaEnabled = checked) } }
+        )
+        LabeledCompactSlider(
+            label = "TAA Feedback",
+            value = postProcess.taaFeedback.coerceIn(0.01f, 0.5f),
+            valueRange = 0.01f..0.5f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.taaFeedback),
+            enabled = taaActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(taaFeedback = v) } }
+        )
+        LabeledCompactSlider(
+            label = "TAA Sharpness",
+            value = postProcess.taaSharpness.coerceIn(0.0f, 1.0f),
+            valueRange = 0.0f..1.0f,
+            valueText = String.format(Locale.US, "%.2f", postProcess.taaSharpness),
+            enabled = taaActive,
+            onValueChange = { v -> onUpdatePostProcess { it.copy(taaSharpness = v) } }
+        )
+        CompactSwitchRow(
+            label = "Prevent Flickering",
+            checked = postProcess.taaPreventFlickering,
+            enabled = taaActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(taaPreventFlickering = checked) } }
+        )
+        CompactSwitchRow(
+            label = "History Reprojection",
+            checked = postProcess.taaHistoryReprojection,
+            enabled = taaActive,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(taaHistoryReprojection = checked) } }
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        CompactSwitchRow(
             label = "Temporal Dithering",
             checked = postProcess.ditheringEnabled,
             enabled = postProcess.enabled,
             onCheckedChange = { checked -> onUpdatePostProcess { it.copy(ditheringEnabled = checked) } }
+        )
+        CompactSwitchRow(
+            label = "Guard Band",
+            checked = postProcess.guardBandEnabled,
+            enabled = true,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(guardBandEnabled = checked) } }
+        )
+        CompactSwitchRow(
+            label = "Frustum Culling",
+            checked = postProcess.frustumCullingEnabled,
+            enabled = true,
+            onCheckedChange = { checked -> onUpdatePostProcess { it.copy(frustumCullingEnabled = checked) } }
         )
     }
 }

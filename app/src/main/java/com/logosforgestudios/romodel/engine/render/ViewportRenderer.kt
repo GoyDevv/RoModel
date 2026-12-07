@@ -698,6 +698,9 @@ class ViewportRenderer(
             ToneMappingMode.ACES_FILMIC -> 0
             ToneMappingMode.AGX -> 1
             ToneMappingMode.FILMIC -> 2
+            ToneMappingMode.PBR_NEUTRAL -> 0
+            ToneMappingMode.GT7 -> 1
+            ToneMappingMode.GENERIC -> 2
             ToneMappingMode.LINEAR -> 3
         }
         val (sky, ground) = environmentPresetColors(pp.environmentPreset)

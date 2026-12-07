@@ -42,7 +42,34 @@ enum class ToneMappingMode {
     ACES_FILMIC,
     AGX,
     FILMIC,
+    PBR_NEUTRAL,
+    GT7,
+    GENERIC,
     LINEAR
+}
+
+enum class FilamentQuality {
+    LOW,
+    MEDIUM,
+    HIGH,
+    ULTRA
+}
+
+enum class FilamentShadowType {
+    PCF,
+    VSM,
+    DPCF,
+    PCSS
+}
+
+enum class FilamentAoType {
+    SAO,
+    GTAO
+}
+
+enum class FilamentBloomBlendMode {
+    ADD,
+    INTERPOLATE
 }
 
 enum class EnvironmentPreset {
@@ -55,27 +82,106 @@ enum class EnvironmentPreset {
 
 data class PostProcessSettings(
     val enabled: Boolean = true,
+    // Environment & Sky
+    val ambientIntensity: Float = 1.0f,
+    val environmentPreset: EnvironmentPreset = EnvironmentPreset.STUDIO_NEUTRAL,
+    val showSkybox: Boolean = true,
+    // Color Grading & Tone Mapping
     val toneMapping: ToneMappingMode = ToneMappingMode.ACES_FILMIC,
+    val colorGradingQuality: FilamentQuality = FilamentQuality.MEDIUM,
     val exposure: Float = 1.05f,
     val contrast: Float = 1.02f,
     val saturation: Float = 1.04f,
+    val vibrance: Float = 1.0f,
     val temperature: Float = 0.0f,
+    val tint: Float = 0.0f,
+    val nightAdaptation: Float = 0.0f,
+    val luminanceScaling: Boolean = false,
+    val gamutMapping: Boolean = false,
+    // Bloom & Lens Flare
     val bloomEnabled: Boolean = true,
     val bloomStrength: Float = 0.22f,
     val bloomThreshold: Boolean = true,
+    val bloomHighlight: Float = 1000.0f,
+    val bloomLevels: Int = 6,
+    val bloomResolution: Int = 360,
+    val bloomQuality: FilamentQuality = FilamentQuality.LOW,
+    val bloomBlendMode: FilamentBloomBlendMode = FilamentBloomBlendMode.ADD,
+    val bloomLensFlare: Boolean = false,
+    val bloomStarburst: Boolean = true,
+    val bloomChromaticAberration: Float = 0.005f,
+    val bloomGhostCount: Int = 4,
+    val bloomHaloRadius: Float = 0.4f,
+    val bloomHaloThickness: Float = 0.1f,
+    // Ambient Occlusion (SSAO / GTAO + SSCT) — tuned bias/filter defaults prevent flat-face banding
     val ssaoEnabled: Boolean = true,
+    val aoType: FilamentAoType = FilamentAoType.SAO,
+    val ssaoQuality: FilamentQuality = FilamentQuality.MEDIUM,
+    val ssaoLowPassFilter: FilamentQuality = FilamentQuality.HIGH,
+    val ssaoUpsampling: FilamentQuality = FilamentQuality.HIGH,
     val ssaoRadius: Float = 0.35f,
-    val ssaoIntensity: Float = 1.0f,
+    val ssaoIntensity: Float = 0.85f,
+    val ssaoPower: Float = 1.0f,
+    val ssaoBias: Float = 0.025f,
+    val ssaoBilateralThreshold: Float = 0.08f,
+    val ssaoMinHorizonAngleRad: Float = 0.14f,
+    val ssaoResolution: Float = 0.5f,
+    val ssaoBentNormals: Boolean = false,
+    val ssctEnabled: Boolean = false,
+    val ssctIntensity: Float = 0.8f,
+    // Depth of Field (DOF)
+    val dofEnabled: Boolean = false,
+    val dofCocScale: Float = 1.0f,
+    val dofMaxApertureDiameter: Float = 0.01f,
+    val dofNativeResolution: Boolean = false,
+    // Screen-Space Reflections (SSR) & Refraction
+    val ssrEnabled: Boolean = false,
+    val ssrThickness: Float = 0.1f,
+    val ssrBias: Float = 0.01f,
+    val ssrMaxDistance: Float = 6.0f,
+    val ssrStride: Float = 2.0f,
+    val screenSpaceRefraction: Boolean = true,
+    // Global Filament Shadows
+    val shadowingEnabled: Boolean = true,
+    val shadowType: FilamentShadowType = FilamentShadowType.PCF,
+    val softShadowPenumbraScale: Float = 1.0f,
+    val softShadowPenumbraRatioScale: Float = 1.0f,
+    val vsmLightBleedReduction: Float = 0.15f,
+    val vsmAnisotropy: Int = 0,
+    val vsmMipmapping: Boolean = false,
+    val vsmHighPrecision: Boolean = false,
+    // Vignette
     val vignetteEnabled: Boolean = true,
     val vignetteStrength: Float = 0.22f,
+    val vignetteMidPoint: Float = 0.5f,
+    val vignetteRoundness: Float = 0.5f,
+    val vignetteFeather: Float = 0.5f,
+    // Fog
     val fogEnabled: Boolean = false,
     val fogDensity: Float = 0.05f,
     val fogDistance: Float = 6.0f,
+    val fogCutOffDistance: Float = 1000.0f,
+    val fogHeight: Float = 0.0f,
+    val fogHeightFalloff: Float = 1.0f,
+    val fogMaxOpacity: Float = 1.0f,
+    val fogColorFromIbl: Boolean = false,
+    val fogInScatteringStart: Float = 0.0f,
+    val fogInScatteringSize: Float = -1.0f,
     val fogColor: FloatArray = floatArrayOf(0.11f, 0.13f, 0.17f),
+    // Anti-Aliasing, Dithering & Pipeline
     val fxaaEnabled: Boolean = true,
+    val msaaEnabled: Boolean = false,
+    val msaaSampleCount: Int = 4,
+    val msaaCustomResolve: Boolean = false,
+    val taaEnabled: Boolean = false,
+    val taaFeedback: Float = 0.12f,
+    val taaSharpness: Float = 0.0f,
+    val taaPreventFlickering: Boolean = false,
+    val taaHistoryReprojection: Boolean = true,
     val ditheringEnabled: Boolean = true,
-    val ambientIntensity: Float = 1.0f,
-    val environmentPreset: EnvironmentPreset = EnvironmentPreset.STUDIO_NEUTRAL
+    val guardBandEnabled: Boolean = false,
+    val frustumCullingEnabled: Boolean = true,
+    val hdrQuality: FilamentQuality = FilamentQuality.MEDIUM
 ) {
     fun deepCopy(): PostProcessSettings = copy(fogColor = fogColor.copyOf())
 
@@ -83,46 +189,134 @@ data class PostProcessSettings(
         if (this === other) return true
         if (other !is PostProcessSettings) return false
         return enabled == other.enabled &&
+            ambientIntensity == other.ambientIntensity &&
+            environmentPreset == other.environmentPreset &&
+            showSkybox == other.showSkybox &&
             toneMapping == other.toneMapping &&
+            colorGradingQuality == other.colorGradingQuality &&
             exposure == other.exposure &&
             contrast == other.contrast &&
             saturation == other.saturation &&
+            vibrance == other.vibrance &&
             temperature == other.temperature &&
+            tint == other.tint &&
+            nightAdaptation == other.nightAdaptation &&
+            luminanceScaling == other.luminanceScaling &&
+            gamutMapping == other.gamutMapping &&
             bloomEnabled == other.bloomEnabled &&
             bloomStrength == other.bloomStrength &&
             bloomThreshold == other.bloomThreshold &&
+            bloomHighlight == other.bloomHighlight &&
+            bloomLevels == other.bloomLevels &&
+            bloomResolution == other.bloomResolution &&
+            bloomQuality == other.bloomQuality &&
+            bloomBlendMode == other.bloomBlendMode &&
+            bloomLensFlare == other.bloomLensFlare &&
+            bloomStarburst == other.bloomStarburst &&
+            bloomChromaticAberration == other.bloomChromaticAberration &&
+            bloomGhostCount == other.bloomGhostCount &&
+            bloomHaloRadius == other.bloomHaloRadius &&
+            bloomHaloThickness == other.bloomHaloThickness &&
             ssaoEnabled == other.ssaoEnabled &&
+            aoType == other.aoType &&
+            ssaoQuality == other.ssaoQuality &&
+            ssaoLowPassFilter == other.ssaoLowPassFilter &&
+            ssaoUpsampling == other.ssaoUpsampling &&
             ssaoRadius == other.ssaoRadius &&
             ssaoIntensity == other.ssaoIntensity &&
+            ssaoPower == other.ssaoPower &&
+            ssaoBias == other.ssaoBias &&
+            ssaoBilateralThreshold == other.ssaoBilateralThreshold &&
+            ssaoMinHorizonAngleRad == other.ssaoMinHorizonAngleRad &&
+            ssaoResolution == other.ssaoResolution &&
+            ssaoBentNormals == other.ssaoBentNormals &&
+            ssctEnabled == other.ssctEnabled &&
+            ssctIntensity == other.ssctIntensity &&
+            dofEnabled == other.dofEnabled &&
+            dofCocScale == other.dofCocScale &&
+            dofMaxApertureDiameter == other.dofMaxApertureDiameter &&
+            dofNativeResolution == other.dofNativeResolution &&
+            ssrEnabled == other.ssrEnabled &&
+            ssrThickness == other.ssrThickness &&
+            ssrBias == other.ssrBias &&
+            ssrMaxDistance == other.ssrMaxDistance &&
+            ssrStride == other.ssrStride &&
+            screenSpaceRefraction == other.screenSpaceRefraction &&
+            shadowingEnabled == other.shadowingEnabled &&
+            shadowType == other.shadowType &&
+            softShadowPenumbraScale == other.softShadowPenumbraScale &&
+            softShadowPenumbraRatioScale == other.softShadowPenumbraRatioScale &&
+            vsmLightBleedReduction == other.vsmLightBleedReduction &&
+            vsmAnisotropy == other.vsmAnisotropy &&
+            vsmMipmapping == other.vsmMipmapping &&
+            vsmHighPrecision == other.vsmHighPrecision &&
             vignetteEnabled == other.vignetteEnabled &&
             vignetteStrength == other.vignetteStrength &&
+            vignetteMidPoint == other.vignetteMidPoint &&
+            vignetteRoundness == other.vignetteRoundness &&
+            vignetteFeather == other.vignetteFeather &&
             fogEnabled == other.fogEnabled &&
             fogDensity == other.fogDensity &&
             fogDistance == other.fogDistance &&
+            fogCutOffDistance == other.fogCutOffDistance &&
+            fogHeight == other.fogHeight &&
+            fogHeightFalloff == other.fogHeightFalloff &&
+            fogMaxOpacity == other.fogMaxOpacity &&
+            fogColorFromIbl == other.fogColorFromIbl &&
+            fogInScatteringStart == other.fogInScatteringStart &&
+            fogInScatteringSize == other.fogInScatteringSize &&
             fogColor.contentEquals(other.fogColor) &&
             fxaaEnabled == other.fxaaEnabled &&
+            msaaEnabled == other.msaaEnabled &&
+            msaaSampleCount == other.msaaSampleCount &&
+            msaaCustomResolve == other.msaaCustomResolve &&
+            taaEnabled == other.taaEnabled &&
+            taaFeedback == other.taaFeedback &&
+            taaSharpness == other.taaSharpness &&
+            taaPreventFlickering == other.taaPreventFlickering &&
+            taaHistoryReprojection == other.taaHistoryReprojection &&
             ditheringEnabled == other.ditheringEnabled &&
-            ambientIntensity == other.ambientIntensity &&
-            environmentPreset == other.environmentPreset
+            guardBandEnabled == other.guardBandEnabled &&
+            frustumCullingEnabled == other.frustumCullingEnabled &&
+            hdrQuality == other.hdrQuality
     }
 
     override fun hashCode(): Int {
-        var result = enabled.hashCode()
-        result = 31 * result + toneMapping.hashCode()
-        result = 31 * result + exposure.hashCode()
-        result = 31 * result + contrast.hashCode()
-        result = 31 * result + saturation.hashCode()
-        result = 31 * result + temperature.hashCode()
-        result = 31 * result + bloomEnabled.hashCode()
-        result = 31 * result + bloomStrength.hashCode()
-        result = 31 * result + ssaoEnabled.hashCode()
-        result = 31 * result + vignetteEnabled.hashCode()
-        result = 31 * result + fogEnabled.hashCode()
-        result = 31 * result + fogColor.contentHashCode()
-        result = 31 * result + fxaaEnabled.hashCode()
-        result = 31 * result + ambientIntensity.hashCode()
-        result = 31 * result + environmentPreset.hashCode()
-        return result
+        var r = enabled.hashCode()
+        r = 31 * r + toneMapping.hashCode()
+        r = 31 * r + exposure.hashCode()
+        r = 31 * r + contrast.hashCode()
+        r = 31 * r + saturation.hashCode()
+        r = 31 * r + vibrance.hashCode()
+        r = 31 * r + temperature.hashCode()
+        r = 31 * r + tint.hashCode()
+        r = 31 * r + bloomEnabled.hashCode()
+        r = 31 * r + bloomStrength.hashCode()
+        r = 31 * r + bloomLensFlare.hashCode()
+        r = 31 * r + ssaoEnabled.hashCode()
+        r = 31 * r + aoType.hashCode()
+        r = 31 * r + ssaoQuality.hashCode()
+        r = 31 * r + ssaoBias.hashCode()
+        r = 31 * r + ssaoIntensity.hashCode()
+        r = 31 * r + dofEnabled.hashCode()
+        r = 31 * r + ssrEnabled.hashCode()
+        r = 31 * r + shadowingEnabled.hashCode()
+        r = 31 * r + shadowType.hashCode()
+        r = 31 * r + vignetteEnabled.hashCode()
+        r = 31 * r + vignetteStrength.hashCode()
+        r = 31 * r + fogEnabled.hashCode()
+        r = 31 * r + fogColor.contentHashCode()
+        r = 31 * r + fxaaEnabled.hashCode()
+        r = 31 * r + msaaEnabled.hashCode()
+        r = 31 * r + msaaSampleCount
+        r = 31 * r + taaEnabled.hashCode()
+        r = 31 * r + ditheringEnabled.hashCode()
+        r = 31 * r + guardBandEnabled.hashCode()
+        r = 31 * r + frustumCullingEnabled.hashCode()
+        r = 31 * r + hdrQuality.hashCode()
+        r = 31 * r + showSkybox.hashCode()
+        r = 31 * r + environmentPreset.hashCode()
+        return r
     }
 }
 
@@ -595,5 +789,15 @@ data class StudioSettings(
     val outlineThickness: Float = 1.0f,
     val showStatsOverlay: Boolean = true,
     val renderScale: Float = 1.0f,
-    val shadowMapSize: Int = 1024
+    val shadowMapSize: Int = 1024,
+    val hdrQuality: FilamentQuality = FilamentQuality.MEDIUM,
+    val shadowType: FilamentShadowType = FilamentShadowType.PCF,
+    val msaaSamples: Int = 0, // 0 = Off, 2 = 2x, 4 = 4x
+    val taaEnabled: Boolean = false,
+    val fxaaEnabled: Boolean = true,
+    val ditheringEnabled: Boolean = true,
+    val aoQuality: FilamentQuality = FilamentQuality.MEDIUM,
+    val ssrEnabled: Boolean = false,
+    val guardBandEnabled: Boolean = false,
+    val frustumCullingEnabled: Boolean = true
 )

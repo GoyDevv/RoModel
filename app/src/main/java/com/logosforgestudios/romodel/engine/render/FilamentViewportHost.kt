@@ -59,6 +59,10 @@ import com.logosforgestudios.romodel.engine.math.Mat4
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.math.Vec4
 import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
+import com.logosforgestudios.romodel.engine.scene.FilamentAoType
+import com.logosforgestudios.romodel.engine.scene.FilamentBloomBlendMode
+import com.logosforgestudios.romodel.engine.scene.FilamentQuality
+import com.logosforgestudios.romodel.engine.scene.FilamentShadowType
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.LightKind
@@ -84,7 +88,7 @@ import kotlin.math.sqrt
 
 private const val FILAMENT_TAG = "RoModelFilament"
 private const val FILAMENT_DEG_TO_RAD = (PI / 180.0).toFloat()
-private const val FILAMENT_FPS_INTERVAL_NS = 400_000_000L
+private const val FILAMENT_FPS_INTERVAL_NS = 650_000_000L
 private const val CUBEMAP_SIZE = 64
 private const val CUBEMAP_LEVELS = 7
 
@@ -153,6 +157,7 @@ fun FilamentViewportHost(
 
     var overlayFrameTick by remember { mutableLongStateOf(0L) }
     var initFailed by remember { mutableStateOf(false) }
+    val arrowheadPath = remember { Path() }
 
     val session = remember(context, settings.renderEngine) {
         FilamentBootstrap.ensureInitialized()
@@ -193,6 +198,8 @@ fun FilamentViewportHost(
         var lastRenderedFrameNs = 0L
         var isRunning = true
 
+        var lastCamHash = 0
+        var hasLastCamSnapshot = false
         var lastOverlayStateHash = 0
         var hasLastOverlaySnapshot = false
         var lastEyeX = Float.NaN
@@ -300,27 +307,43 @@ fun FilamentViewportHost(
                 val activeShadingMode = currentShadingMode
                 val cam = renderer.camera
 
-                // Sync Filament camera every frame from OrbitCamera
+                // Sync Filament camera from OrbitCamera only when camera or viewport actually changed
                 val eye = cam.getEyePosition()
                 val target = cam.target
-                val aspect = surfaceWidth.toDouble() / max(surfaceHeight, 1).toDouble()
-                session.filamentCamera.lookAt(
-                    eye.x.toDouble(), eye.y.toDouble(), eye.z.toDouble(),
-                    target.x.toDouble(), target.y.toDouble(), target.z.toDouble(),
-                    0.0, 1.0, 0.0
-                )
-                session.filamentCamera.setProjection(
-                    cam.fovDeg.toDouble(),
-                    if (aspect.isFinite() && aspect > 0.05) aspect else 1.0,
-                    cam.nearPlane.toDouble(),
-                    cam.farPlane.toDouble(),
-                    Camera.Fov.VERTICAL
-                )
+                var camHash = eye.x.toBits()
+                camHash = camHash * 31 + eye.y.toBits()
+                camHash = camHash * 31 + eye.z.toBits()
+                camHash = camHash * 31 + target.x.toBits()
+                camHash = camHash * 31 + target.y.toBits()
+                camHash = camHash * 31 + target.z.toBits()
+                camHash = camHash * 31 + cam.fovDeg.toBits()
+                camHash = camHash * 31 + cam.nearPlane.toBits()
+                camHash = camHash * 31 + cam.farPlane.toBits()
+                camHash = camHash * 31 + surfaceWidth
+                camHash = camHash * 31 + surfaceHeight
+
+                if (!hasLastCamSnapshot || camHash != lastCamHash) {
+                    hasLastCamSnapshot = true
+                    lastCamHash = camHash
+                    val aspect = surfaceWidth.toDouble() / max(surfaceHeight, 1).toDouble()
+                    session.filamentCamera.lookAt(
+                        eye.x.toDouble(), eye.y.toDouble(), eye.z.toDouble(),
+                        target.x.toDouble(), target.y.toDouble(), target.z.toDouble(),
+                        0.0, 1.0, 0.0
+                    )
+                    session.filamentCamera.setProjection(
+                        cam.fovDeg.toDouble(),
+                        if (aspect.isFinite() && aspect > 0.05) aspect else 1.0,
+                        cam.nearPlane.toDouble(),
+                        cam.farPlane.toDouble(),
+                        Camera.Fov.VERTICAL
+                    )
+                }
 
                 // Incrementally sync structure/transforms, lights/IBL, and post-processing
                 session.syncSceneIfNeeded(activeScene, currentShowGrid)
                 session.syncLightsAndEnvironmentIfNeeded(activeScene, activeShadingMode, activeSettings.shadowMapSize)
-                session.syncPostProcessIfNeeded(activeScene.postProcess, activeShadingMode)
+                session.syncPostProcessIfNeeded(activeScene.postProcess, activeShadingMode, activeSettings)
 
                 // Render Filament frame
                 val sc = session.swapChain
@@ -523,7 +546,8 @@ fun FilamentViewportHost(
                         renderer = renderer,
                         vp = vp,
                         width = w,
-                        height = h
+                        height = h,
+                        arrowheadPath = arrowheadPath
                     )
                 }
             }
@@ -552,7 +576,7 @@ private class FilamentSession private constructor(
     private val activeLightEntities = ArrayList<Int>()
     private var currentIndirectLight: IndirectLight? = null
     private var currentSkybox: Skybox? = null
-    private var currentEnvCubemap: Texture? = null
+    private val envCubemapCache = HashMap<EnvironmentPreset, Texture>()
     private var currentColorGrading: ColorGrading? = null
 
     var lastStructureSignature: Int = 0
@@ -565,9 +589,10 @@ private class FilamentSession private constructor(
     private var lastLightShadingMode: ShadingMode? = null
     private var lastShadowMapSize: Int = -1
     private var lastLightEnvSignature: Int = 0
-    private var lastPostProcessSettings: PostProcessSettings? = null
+    private var lastPostProcessRef: PostProcessSettings? = null
+    private var lastPostProcessSnapshot: PostProcessSettings? = null
     private var lastPostProcessShadingMode: ShadingMode? = null
-    private var lastPostProcessSignature: Int = 0
+    private var lastPostProcessStudioSettings: StudioSettings? = null
     private var destroyed = false
 
     companion object {
@@ -881,14 +906,16 @@ private class FilamentSession private constructor(
                 0.03f, 0.03f, 0.03f
             )
 
-            // Procedural 64x64 RGBA8 Studio Cubemap for real specular reflections + Skybox
-            val newCubemap = buildStudioCubemapTexture(
-                engine = engine,
-                preset = effectivePreset,
-                skyRgb = floatArrayOf(mixSkyR, mixSkyG, mixSkyB),
-                groundRgb = groundRgb,
-                bgRgb = scene.backgroundColor
-            )
+            // Cached 64x64 RGBA8 Studio Cubemap per EnvironmentPreset for zero-reallocation preset switching
+            val cubemap = envCubemapCache.getOrPut(effectivePreset) {
+                buildStudioCubemapTexture(
+                    engine = engine,
+                    preset = effectivePreset,
+                    skyRgb = floatArrayOf(mixSkyR, mixSkyG, mixSkyB),
+                    groundRgb = groundRgb,
+                    bgRgb = scene.backgroundColor
+                )
+            }
 
             val iblIntensity = if (isSolid) {
                 42_000f
@@ -897,7 +924,7 @@ private class FilamentSession private constructor(
                     (hemiWeight * 10_000f)
             }
             val newIbl = IndirectLight.Builder()
-                .reflections(newCubemap)
+                .reflections(cubemap)
                 .irradiance(3, shBands)
                 .intensity(iblIntensity)
                 .build(engine)
@@ -906,52 +933,91 @@ private class FilamentSession private constructor(
             currentIndirectLight = newIbl
 
             val newSkybox = Skybox.Builder()
-                .environment(newCubemap)
+                .environment(cubemap)
                 .intensity(if (isSolid) 35_000f else 22_000f)
                 .build(engine)
-            filamentScene.skybox = newSkybox
+            filamentScene.skybox = if (scene.postProcess.showSkybox) newSkybox else null
             currentSkybox?.let { old -> engine.destroySkybox(old) }
             currentSkybox = newSkybox
-
-            currentEnvCubemap?.let { old -> engine.destroyTexture(old) }
-            currentEnvCubemap = newCubemap
         }.onFailure { err ->
             Log.w(FILAMENT_TAG, "Failed updating Filament lights/IBL: ${err.message}")
         }
     }
 
-    fun syncPostProcessIfNeeded(pp: PostProcessSettings, shadingMode: ShadingMode) {
+    fun syncPostProcessIfNeeded(
+        pp: PostProcessSettings,
+        shadingMode: ShadingMode,
+        settings: StudioSettings
+    ) {
         if (destroyed) return
-        if (pp === lastPostProcessSettings && shadingMode == lastPostProcessShadingMode && currentColorGrading != null) return
-        lastPostProcessSettings = pp
+        if (pp === lastPostProcessRef &&
+            shadingMode == lastPostProcessShadingMode &&
+            settings === lastPostProcessStudioSettings &&
+            currentColorGrading != null
+        ) return
+
+        val prevSettings = lastPostProcessStudioSettings
+        if (pp == lastPostProcessSnapshot &&
+            shadingMode == lastPostProcessShadingMode &&
+            prevSettings != null &&
+            settings.shadowType == prevSettings.shadowType &&
+            settings.hdrQuality == prevSettings.hdrQuality &&
+            settings.aoQuality == prevSettings.aoQuality &&
+            settings.msaaSamples == prevSettings.msaaSamples &&
+            settings.taaEnabled == prevSettings.taaEnabled &&
+            settings.fxaaEnabled == prevSettings.fxaaEnabled &&
+            settings.ditheringEnabled == prevSettings.ditheringEnabled &&
+            settings.ssrEnabled == prevSettings.ssrEnabled &&
+            settings.guardBandEnabled == prevSettings.guardBandEnabled &&
+            settings.frustumCullingEnabled == prevSettings.frustumCullingEnabled &&
+            currentColorGrading != null
+        ) {
+            lastPostProcessRef = pp
+            lastPostProcessStudioSettings = settings
+            return
+        }
+
+        lastPostProcessRef = pp
+        lastPostProcessSnapshot = pp.deepCopy()
         lastPostProcessShadingMode = shadingMode
-        val sig = pp.hashCode() * 31 + shadingMode.ordinal
-        if (sig == lastPostProcessSignature && currentColorGrading != null) return
-        lastPostProcessSignature = sig
+        lastPostProcessStudioSettings = settings
 
         runCatching {
             val isSolid = shadingMode == ShadingMode.SOLID
             val isMatCap = shadingMode == ShadingMode.MATCAP
             view.isPostProcessingEnabled = if (isSolid || isMatCap) true else pp.enabled
 
+            // Skybox visibility toggle
+            filamentScene.skybox = if (pp.showSkybox) currentSkybox else null
+
+            // Color Grading & Tone Mapping (all 7 Filament 1.69.5 tone mappers)
             val toneMapper: ToneMapper = when {
                 isSolid || isMatCap -> ToneMapper.ACES()
                 else -> when (pp.toneMapping) {
                     ToneMappingMode.ACES_FILMIC -> ToneMapper.ACES()
                     ToneMappingMode.AGX -> ToneMapper.Agx()
                     ToneMappingMode.FILMIC -> ToneMapper.Filmic()
+                    ToneMappingMode.PBR_NEUTRAL -> ToneMapper.PBRNeutralToneMapper()
+                    ToneMappingMode.GT7 -> ToneMapper.GT7ToneMapper()
+                    ToneMappingMode.GENERIC -> ToneMapper.Generic()
                     ToneMappingMode.LINEAR -> ToneMapper.Linear()
                 }
             }
 
-            val gradingBuilder = ColorGrading.Builder().toneMapper(toneMapper)
+            val gradingBuilder = ColorGrading.Builder()
+                .toneMapper(toneMapper)
+                .quality(pp.colorGradingQuality.toColorGradingQuality())
             when {
                 isSolid -> {
                     gradingBuilder
                         .exposure(1.12f)
                         .contrast(1.0f)
                         .saturation(1.0f)
+                        .vibrance(1.0f)
                         .whiteBalance(0f, 0f)
+                        .nightAdaptation(0f)
+                        .luminanceScaling(false)
+                        .gamutMapping(false)
                 }
                 isMatCap -> {
                     // Warm clay tint
@@ -959,14 +1025,22 @@ private class FilamentSession private constructor(
                         .exposure(1.08f)
                         .contrast(1.12f)
                         .saturation(0.45f)
+                        .vibrance(1.0f)
                         .whiteBalance(0.22f, 0.04f)
+                        .nightAdaptation(0f)
+                        .luminanceScaling(false)
+                        .gamutMapping(false)
                 }
                 else -> {
                     gradingBuilder
                         .exposure(pp.exposure)
                         .contrast(pp.contrast)
                         .saturation(pp.saturation)
-                        .whiteBalance(pp.temperature, 0f)
+                        .vibrance(pp.vibrance)
+                        .whiteBalance(pp.temperature, pp.tint)
+                        .nightAdaptation(pp.nightAdaptation)
+                        .luminanceScaling(pp.luminanceScaling)
+                        .gamutMapping(pp.gamutMapping)
                 }
             }
             val newGrading = gradingBuilder.build(engine)
@@ -974,32 +1048,139 @@ private class FilamentSession private constructor(
             currentColorGrading?.let { old -> engine.destroyColorGrading(old) }
             currentColorGrading = newGrading
 
+            // Ambient Occlusion (SSAO / GTAO + SSCT) with anti-banding bias & bilateral filter
+            view.ambientOcclusionOptions = view.ambientOcclusionOptions.apply {
+                enabled = pp.ssaoEnabled
+                aoType = if (pp.aoType == FilamentAoType.GTAO) {
+                    View.AmbientOcclusionOptions.AmbientOcclusionType.GTAO
+                } else {
+                    View.AmbientOcclusionOptions.AmbientOcclusionType.SAO
+                }
+                quality = pp.ssaoQuality.toFilamentQuality()
+                lowPassFilter = pp.ssaoLowPassFilter.toFilamentQuality()
+                upsampling = pp.ssaoUpsampling.toFilamentQuality()
+                radius = pp.ssaoRadius
+                intensity = pp.ssaoIntensity
+                power = pp.ssaoPower
+                bias = pp.ssaoBias // default 0.025f eliminates flat-face banding
+                bilateralThreshold = pp.ssaoBilateralThreshold
+                minHorizonAngleRad = pp.ssaoMinHorizonAngleRad
+                resolution = pp.ssaoResolution
+                bentNormals = pp.ssaoBentNormals
+                ssctEnabled = pp.ssctEnabled
+                ssctIntensity = pp.ssctIntensity
+            }
+
+            // Global Filament Shadows (PCF / VSM / DPCF / PCSS)
+            val effectiveShadowType = if (pp.shadowType != FilamentShadowType.PCF) {
+                pp.shadowType
+            } else {
+                settings.shadowType
+            }
+            view.setShadowingEnabled(pp.shadowingEnabled)
+            view.setShadowType(effectiveShadowType.toFilamentShadowType())
+            view.softShadowOptions = view.softShadowOptions.apply {
+                penumbraScale = pp.softShadowPenumbraScale
+                penumbraRatioScale = pp.softShadowPenumbraRatioScale
+            }
+            view.vsmShadowOptions = view.vsmShadowOptions.apply {
+                lightBleedReduction = pp.vsmLightBleedReduction
+                anisotropy = pp.vsmAnisotropy
+                mipmapping = pp.vsmMipmapping
+                highPrecision = pp.vsmHighPrecision
+            }
+
+            // Bloom & Lens Flare
             view.bloomOptions = view.bloomOptions.apply {
                 enabled = if (isSolid) false else pp.bloomEnabled
                 strength = pp.bloomStrength
                 threshold = pp.bloomThreshold
+                highlight = pp.bloomHighlight
+                levels = pp.bloomLevels.coerceIn(3, 11)
+                resolution = pp.bloomResolution.coerceIn(64, 2048)
+                quality = pp.bloomQuality.toFilamentQuality()
+                blendMode = pp.bloomBlendMode.toFilamentBloomBlendMode()
+                lensFlare = pp.bloomLensFlare
+                starburst = pp.bloomStarburst
+                chromaticAberration = pp.bloomChromaticAberration
+                ghostCount = pp.bloomGhostCount.coerceIn(0, 8)
+                haloRadius = pp.bloomHaloRadius
+                haloThickness = pp.bloomHaloThickness
             }
-            view.ambientOcclusionOptions = view.ambientOcclusionOptions.apply {
-                enabled = pp.ssaoEnabled
-                radius = pp.ssaoRadius
-                intensity = pp.ssaoIntensity
-                quality = View.QualityLevel.LOW
+
+            // Depth of Field (DOF)
+            view.depthOfFieldOptions = view.depthOfFieldOptions.apply {
+                enabled = if (isSolid || isMatCap) false else pp.dofEnabled
+                cocScale = pp.dofCocScale
+                maxApertureDiameter = pp.dofMaxApertureDiameter
+                nativeResolution = pp.dofNativeResolution
             }
+
+            // Screen-Space Reflections (SSR) & Refraction
+            view.screenSpaceReflectionsOptions = view.screenSpaceReflectionsOptions.apply {
+                enabled = if (isSolid) false else (pp.ssrEnabled || settings.ssrEnabled)
+                thickness = pp.ssrThickness
+                bias = pp.ssrBias
+                maxDistance = pp.ssrMaxDistance
+                stride = pp.ssrStride
+            }
+            view.setScreenSpaceRefractionEnabled(pp.screenSpaceRefraction)
+
+            // Vignette
             view.vignetteOptions = view.vignetteOptions.apply {
                 enabled = if (isSolid) false else pp.vignetteEnabled
-                midPoint = 0.5f
-                roundness = 0.5f
-                feather = 0.5f
+                midPoint = pp.vignetteMidPoint
+                roundness = pp.vignetteRoundness
+                feather = pp.vignetteFeather
                 color = floatArrayOf(0f, 0f, 0f, pp.vignetteStrength)
             }
+
+            // Fog
             view.fogOptions = view.fogOptions.apply {
                 enabled = if (isSolid || isMatCap) false else pp.fogEnabled
                 density = pp.fogDensity
                 distance = pp.fogDistance
+                cutOffDistance = pp.fogCutOffDistance
+                height = pp.fogHeight
+                heightFalloff = pp.fogHeightFalloff
+                maximumOpacity = pp.fogMaxOpacity
+                fogColorFromIbl = pp.fogColorFromIbl
+                inScatteringStart = pp.fogInScatteringStart
+                inScatteringSize = pp.fogInScatteringSize
                 color = pp.fogColor.copyOf(3)
             }
-            view.antiAliasing = if (pp.fxaaEnabled) View.AntiAliasing.FXAA else View.AntiAliasing.NONE
-            view.dithering = if (pp.ditheringEnabled) View.Dithering.TEMPORAL else View.Dithering.NONE
+
+            // Anti-Aliasing, Dithering & Pipeline
+            view.antiAliasing = if (pp.fxaaEnabled && settings.fxaaEnabled) {
+                View.AntiAliasing.FXAA
+            } else {
+                View.AntiAliasing.NONE
+            }
+            view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
+                val samples = if (pp.msaaEnabled) pp.msaaSampleCount else settings.msaaSamples
+                enabled = samples >= 2
+                sampleCount = samples.coerceIn(2, 4)
+                customResolve = pp.msaaCustomResolve
+            }
+            view.temporalAntiAliasingOptions = view.temporalAntiAliasingOptions.apply {
+                enabled = pp.taaEnabled || settings.taaEnabled
+                feedback = pp.taaFeedback
+                sharpness = pp.taaSharpness
+                preventFlickering = pp.taaPreventFlickering
+                historyReprojection = pp.taaHistoryReprojection
+            }
+            view.dithering = if (pp.ditheringEnabled && settings.ditheringEnabled) {
+                View.Dithering.TEMPORAL
+            } else {
+                View.Dithering.NONE
+            }
+            view.guardBandOptions = view.guardBandOptions.apply {
+                enabled = pp.guardBandEnabled || settings.guardBandEnabled
+            }
+            view.isFrustumCullingEnabled = pp.frustumCullingEnabled && settings.frustumCullingEnabled
+            view.renderQuality = view.renderQuality.apply {
+                hdrColorBuffer = pp.hdrQuality.toFilamentQuality()
+            }
         }.onFailure { err ->
             Log.w(FILAMENT_TAG, "Failed applying Filament PostProcessSettings: ${err.message}")
         }
@@ -1025,8 +1206,10 @@ private class FilamentSession private constructor(
             currentIndirectLight = null
             currentSkybox?.let { engine.destroySkybox(it) }
             currentSkybox = null
-            currentEnvCubemap?.let { engine.destroyTexture(it) }
-            currentEnvCubemap = null
+            for (tex in envCubemapCache.values) {
+                engine.destroyTexture(tex)
+            }
+            envCubemapCache.clear()
             currentColorGrading?.let { engine.destroyColorGrading(it) }
             currentColorGrading = null
 
@@ -1212,6 +1395,32 @@ private class FilamentSession private constructor(
             EnvironmentPreset.OVERCAST_SOFT ->
                 floatArrayOf(0.66f, 0.69f, 0.73f) to floatArrayOf(0.30f, 0.31f, 0.34f)
         }
+}
+
+private fun FilamentQuality.toFilamentQuality(): View.QualityLevel = when (this) {
+    FilamentQuality.LOW -> View.QualityLevel.LOW
+    FilamentQuality.MEDIUM -> View.QualityLevel.MEDIUM
+    FilamentQuality.HIGH -> View.QualityLevel.HIGH
+    FilamentQuality.ULTRA -> View.QualityLevel.ULTRA
+}
+
+private fun FilamentQuality.toColorGradingQuality(): ColorGrading.QualityLevel = when (this) {
+    FilamentQuality.LOW -> ColorGrading.QualityLevel.LOW
+    FilamentQuality.MEDIUM -> ColorGrading.QualityLevel.MEDIUM
+    FilamentQuality.HIGH -> ColorGrading.QualityLevel.HIGH
+    FilamentQuality.ULTRA -> ColorGrading.QualityLevel.ULTRA
+}
+
+private fun FilamentShadowType.toFilamentShadowType(): View.ShadowType = when (this) {
+    FilamentShadowType.PCF -> View.ShadowType.PCF
+    FilamentShadowType.VSM -> View.ShadowType.VSM
+    FilamentShadowType.DPCF -> View.ShadowType.DPCF
+    FilamentShadowType.PCSS -> View.ShadowType.PCSS
+}
+
+private fun FilamentBloomBlendMode.toFilamentBloomBlendMode(): View.BloomOptions.BlendMode = when (this) {
+    FilamentBloomBlendMode.ADD -> View.BloomOptions.BlendMode.ADD
+    FilamentBloomBlendMode.INTERPOLATE -> View.BloomOptions.BlendMode.INTERPOLATE
 }
 
 // =============================================================================
@@ -1602,7 +1811,8 @@ private fun DrawScope.drawTransformGizmoOverlay(
     renderer: ViewportRenderer,
     vp: Mat4,
     width: Float,
-    height: Float
+    height: Float,
+    arrowheadPath: Path
 ) {
     val world = scene.getWorldMatrix(node.id)
     val origin = Vec3(world.m[12], world.m[13], world.m[14])
@@ -1630,7 +1840,7 @@ private fun DrawScope.drawTransformGizmoOverlay(
                     strokeWidth = if (axis == activeAxis) 5.5f else 4.2f,
                     cap = StrokeCap.Round
                 )
-                drawArrowhead(origin2d, tip2d, col)
+                drawArrowhead(origin2d, tip2d, col, arrowheadPath)
             }
             GizmoTool.SCALE -> {
                 val tip3d = origin + axes[axis] * (scale * 1.08f)
@@ -1683,7 +1893,7 @@ private fun DrawScope.drawTransformGizmoOverlay(
     }
 }
 
-private fun DrawScope.drawArrowhead(start: Offset, tip: Offset, color: Color) {
+private fun DrawScope.drawArrowhead(start: Offset, tip: Offset, color: Color, path: Path) {
     val dx = tip.x - start.x
     val dy = tip.y - start.y
     val len = hypot(dx, dy)
@@ -1699,12 +1909,11 @@ private fun DrawScope.drawArrowhead(start: Offset, tip: Offset, color: Color) {
     val left = Offset(base.x + px * headWidth, base.y + py * headWidth)
     val right = Offset(base.x - px * headWidth, base.y - py * headWidth)
 
-    val path = Path().apply {
-        moveTo(tip.x, tip.y)
-        lineTo(left.x, left.y)
-        lineTo(right.x, right.y)
-        close()
-    }
+    path.reset()
+    path.moveTo(tip.x, tip.y)
+    path.lineTo(left.x, left.y)
+    path.lineTo(right.x, right.y)
+    path.close()
     drawPath(path = path, color = color)
 }
 
