@@ -3,6 +3,7 @@ package com.logosforgestudios.rublend.ui.studio
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -110,15 +111,6 @@ fun StudioScreen(
         }
     }
 
-    val inspectorWidth by animateDpAsState(
-        targetValue = if (state.inspectorExpanded) 292.dp else 0.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "inspectorWidth"
-    )
-
     val isEditMode = state.interactionMode == InteractionMode.EDIT_VERTEX ||
         state.interactionMode == InteractionMode.EDIT_EDGE ||
         state.interactionMode == InteractionMode.EDIT_FACE
@@ -199,147 +191,170 @@ fun StudioScreen(
                     onFrameCamera = onFrameCamera
                 )
 
-                // Center Column: 3D Viewport + Collapsible Timeline
-                Column(
+                // Fixed-size 3D Viewport Host with GPU-composited sliding overlays
+                // Keeping ViewportView at a constant size prevents GLSurfaceView EGL surface
+                // reallocation on every animation frame, delivering butter-smooth 60-120fps motion.
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                 ) {
-                    // 3D Viewport with Floating Material You HUD Overlays
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    ) {
-                        ViewportView(
-                            scene = state.scene,
-                            selectedNodeId = state.selectedNodeId,
-                            shadingMode = state.shadingMode,
-                            interactionMode = state.interactionMode,
-                            gizmoTool = state.gizmoTool,
-                            showGrid = state.showGrid,
-                            renderer = renderer,
-                            modifier = Modifier.fillMaxSize(),
-                            onSelectNode = { viewModel.selectNode(it) },
-                            onGizmoDrag = { axis, delta, _ -> viewModel.applyGizmoDelta(axis, delta) },
-                            onGizmoDragEnd = { viewModel.commitGizmoDrag() },
-                            onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
-                            onSculptStrokeEnd = { viewModel.commitSculptStroke() }
-                        )
+                    ViewportView(
+                        scene = state.scene,
+                        selectedNodeId = state.selectedNodeId,
+                        shadingMode = state.shadingMode,
+                        interactionMode = state.interactionMode,
+                        gizmoTool = state.gizmoTool,
+                        showGrid = state.showGrid,
+                        renderer = renderer,
+                        modifier = Modifier.fillMaxSize(),
+                        onSelectNode = { viewModel.selectNode(it) },
+                        onGizmoDrag = { axis, delta, _ -> viewModel.applyGizmoDelta(axis, delta) },
+                        onGizmoDragEnd = { viewModel.commitGizmoDrag() },
+                        onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
+                        onSculptStrokeEnd = { viewModel.commitSculptStroke() }
+                    )
 
-                        // Top-Left Floating Live Stats & Mode Pill
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ViewportStatsChip(
-                                fps = state.fps,
-                                vertexCount = sceneStats.first,
-                                triangleCount = sceneStats.second
-                            )
-
-                            AnimatedContent(
-                                targetState = state.interactionMode,
-                                transitionSpec = {
-                                    (fadeIn(tween(180)) + slideInVertically { -it / 2 })
-                                        .togetherWith(fadeOut(tween(140)))
-                                },
-                                label = "modeBadge"
-                            ) { mode ->
-                                ModeHudBadge(mode = mode)
-                            }
-                        }
-
-                        // Top-Center Floating Status Toast Pill
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !state.statusMessage.isNullOrBlank(),
-                            enter = fadeIn(tween(180)) + slideInVertically { -it },
-                            exit = fadeOut(tween(220)) + slideOutVertically { -it },
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 10.dp)
-                        ) {
-                            StatusToastPill(message = state.statusMessage.orEmpty())
-                        }
-
-                        // Bottom-Center Contextual Edit-Mode Action Bar
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = isEditMode,
-                            enter = fadeIn(tween(200)) + slideInVertically(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                            ) { it },
-                            exit = fadeOut(tween(160)) + slideOutVertically { it },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 12.dp, start = 12.dp, end = 12.dp)
-                        ) {
-                            EditModeActionBar(
-                                interactionMode = state.interactionMode,
-                                onSelectSubMode = { viewModel.setInteractionMode(it) },
-                                onMeshOp = { op -> viewModel.runMeshOp(op) }
-                            )
-                        }
-                    }
-
-                    // Collapsible Animated Bottom Timeline Panel
-                    AnimatedVisibility(
-                        visible = state.timelineExpanded,
-                        enter = expandVertically(
-                            expandFrom = Alignment.Bottom,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeIn(tween(180)),
-                        exit = shrinkVertically(
-                            shrinkTowards = Alignment.Bottom,
-                            animationSpec = tween(180)
-                        ) + fadeOut(tween(140))
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                            )
-                            TimelinePanel(
-                                state = state,
-                                viewModel = viewModel,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(152.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Right Collapsible Animated Inspector Panel
-                AnimatedVisibility(
-                    visible = state.inspectorExpanded,
-                    enter = expandHorizontally(
-                        expandFrom = Alignment.End,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                    ) + slideInHorizontally { it / 2 } + fadeIn(tween(180)),
-                    exit = shrinkHorizontally(
-                        shrinkTowards = Alignment.End,
-                        animationSpec = tween(180)
-                    ) + slideOutHorizontally { it / 2 } + fadeOut(tween(140))
-                ) {
+                    // Top-Left Floating Live Stats & Mode Pill
                     Row(
                         modifier = Modifier
-                            .width(inspectorWidth)
+                            .align(Alignment.TopStart)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ViewportStatsChip(
+                            fps = state.fps,
+                            vertexCount = sceneStats.first,
+                            triangleCount = sceneStats.second
+                        )
+
+                        AnimatedContent(
+                            targetState = state.interactionMode,
+                            transitionSpec = {
+                                (fadeIn(tween(160)) + slideInVertically { -it / 2 })
+                                    .togetherWith(fadeOut(tween(120)))
+                            },
+                            label = "modeBadge"
+                        ) { mode ->
+                            ModeHudBadge(mode = mode)
+                        }
+                    }
+
+                    // Top-Center Floating Status Toast Pill
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !state.statusMessage.isNullOrBlank(),
+                        enter = fadeIn(tween(160)) + slideInVertically { -it },
+                        exit = fadeOut(tween(180)) + slideOutVertically { -it },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                    ) {
+                        StatusToastPill(message = state.statusMessage.orEmpty())
+                    }
+
+                    // Bottom-Center Contextual Edit-Mode Action Bar
+                    val editBarBottomPad by animateDpAsState(
+                        targetValue = if (state.timelineExpanded) 160.dp else 12.dp,
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        label = "editBarBottomPad"
+                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isEditMode,
+                        enter = fadeIn(tween(180)) + slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) { it },
+                        exit = fadeOut(tween(150)) + slideOutVertically { it },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = editBarBottomPad, start = 12.dp, end = 12.dp)
+                    ) {
+                        EditModeActionBar(
+                            interactionMode = state.interactionMode,
+                            onSelectSubMode = { viewModel.setInteractionMode(it) },
+                            onMeshOp = { op -> viewModel.runMeshOp(op) }
+                        )
+                    }
+
+                    // Bottom Sliding Timeline Drawer (GPU-composited translationY + alpha)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = state.timelineExpanded,
+                        enter = slideInVertically(
+                            initialOffsetY = { it },
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) + fadeIn(tween(150)),
+                        exit = slideOutVertically(
+                            targetOffsetY = { it },
+                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                        ) + fadeOut(tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(152.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            tonalElevation = 2.dp,
+                            shadowElevation = 6.dp
+                        ) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                )
+                                TimelinePanel(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    // Right Sliding Inspector Drawer (GPU-composited translationX + alpha)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = state.inspectorExpanded,
+                        enter = slideInHorizontally(
+                            initialOffsetX = { it },
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) + fadeIn(tween(150)),
+                        exit = slideOutHorizontally(
+                            targetOffsetX = { it },
+                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                        ) + fadeOut(tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(292.dp)
                             .fillMaxHeight()
                     ) {
-                        VerticalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                        )
-                        InspectorPanel(
-                            state = state,
-                            viewModel = viewModel,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            tonalElevation = 2.dp,
+                            shadowElevation = 8.dp
+                        ) {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                VerticalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                )
+                                InspectorPanel(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
                     }
                 }
             }

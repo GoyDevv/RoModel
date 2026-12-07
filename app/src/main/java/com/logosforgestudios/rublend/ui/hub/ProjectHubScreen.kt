@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
@@ -242,7 +244,7 @@ fun ProjectHubScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(horizontal = 24.dp, vertical = 18.dp)
+                    .padding(horizontal = 22.dp, vertical = 14.dp)
             ) {
                 HubTopHeader(
                     activeFilter = activeFilter,
@@ -251,7 +253,7 @@ fun ProjectHubScreen(
                     onSearchQueryChange = { searchQuery = it }
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
                     text = "Quick-Start Templates",
@@ -269,7 +271,7 @@ fun ProjectHubScreen(
                     }
                 )
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -455,53 +457,55 @@ private fun StudioBrandSidebar(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 16.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             // Studio Brand Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(horizontal = 4.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(38.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.ViewInAr,
                             contentDescription = "RuBlend",
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "RuBlend",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
                     )
                     Text(
                         text = if (projectCount == 1) "1 saved scene" else "$projectCount saved scenes",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             ExtendedFloatingActionButton(
                 onClick = onNewProjectClick,
                 icon = {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = null
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
                     )
                 },
                 text = {
@@ -512,10 +516,12 @@ private fun StudioBrandSidebar(
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Text(
                 text = "WORKSPACE",
@@ -554,7 +560,7 @@ private fun StudioBrandSidebar(
                     selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     unselectedContainerColor = Color.Transparent
                 ),
-                modifier = Modifier.height(46.dp)
+                modifier = Modifier.height(40.dp)
             )
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -588,14 +594,14 @@ private fun StudioBrandSidebar(
                     selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     unselectedContainerColor = Color.Transparent
                 ),
-                modifier = Modifier.height(46.dp)
+                modifier = Modifier.height(40.dp)
             )
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
             HorizontalDivider(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                modifier = Modifier.padding(vertical = 10.dp)
+                modifier = Modifier.padding(vertical = 6.dp)
             )
 
             // Quick Unit Toggle
@@ -609,7 +615,7 @@ private fun StudioBrandSidebar(
                     .clickable(onClick = onToggleUnitSystem)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -635,7 +641,7 @@ private fun StudioBrandSidebar(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Theme Quick-Toggle
             val (themeIcon, themeLabel) = when (settings.themePreset) {
