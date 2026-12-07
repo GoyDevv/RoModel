@@ -1,0 +1,79 @@
+name: RuBlend Universal Signed APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-universal-apk:
+    name: Build Universal 32-bit + 64-bit Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout RuBlend
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK & CMake
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264" "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Decode Release Signing Keystore from Secrets
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.RUBLEND_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/rublend-release.keystore"
+            echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/rublend-release.keystore" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release keystore decoded successfully."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RUBLEND_KEYSTORE_B64 secret not set; APK will be built unsigned."
+          fi
+
+      - name: Build Universal Release APK (armeabi-v7a + arm64-v8a + x86_64)
+        env:
+          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
+          RUBLEND_KEY_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
+          RUBLEND_KEY_PASSWORD: ${{ secrets.RUBLEND_KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify Universal ABIs and APK Signature
+        run: |
+          APK_DIR="app/build/outputs/apk/release"
+          ls -lh "$APK_DIR"
+          APK=$(find "$APK_DIR" -name "*.apk" | head -n 1)
+          test -n "$APK"
+          echo "Inspecting native libraries in $APK:"
+          unzip -l "$APK" | grep "lib/"
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
+          fi
+          cp "$APK" "$RUNNER_TEMP/RuBlend-universal-release.apk"
+
+      - name: Upload Universal Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RuBlend-universal-release-apk
+          path: ${{ runner.temp }}/RuBlend-universal-release.apk
+          retention-days: 30

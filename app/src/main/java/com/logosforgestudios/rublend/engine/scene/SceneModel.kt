@@ -1,0 +1,479 @@
+package com.logosforgestudios.rublend.engine.scene
+
+import com.logosforgestudios.rublend.engine.math.AABB
+import com.logosforgestudios.rublend.engine.math.Mat4
+import com.logosforgestudios.rublend.engine.math.Vec3
+import com.logosforgestudios.rublend.nativebridge.NativeMeshEngine
+import java.util.UUID
+import kotlin.math.sqrt
+
+enum class NodeType {
+    MESH,
+    LIGHT,
+    CAMERA,
+    BONE,
+    EMPTY
+}
+
+enum class LightKind {
+    DIRECTIONAL,
+    POINT,
+    SPOT
+}
+
+enum class ShadingMode {
+    SOLID,
+    PBR,
+    MATCAP,
+    WIREFRAME,
+    XRAY
+}
+
+enum class InteractionMode {
+    OBJECT,
+    EDIT_VERTEX,
+    EDIT_EDGE,
+    EDIT_FACE,
+    SCULPT,
+    POSE
+}
+
+enum class GizmoTool {
+    SELECT,
+    MOVE,
+    ROTATE,
+    SCALE
+}
+
+enum class SculptBrush {
+    GRAB,
+    INFLATE,
+    SMOOTH,
+    CREASE,
+    FLATTEN
+}
+
+enum class EasingType {
+    LINEAR,
+    EASE_IN,
+    EASE_OUT,
+    EASE_IN_OUT,
+    STEP
+}
+
+enum class UnitSystem {
+    METERS,
+    STUDS
+}
+
+enum class ThemePreset {
+    DYNAMIC_MATERIAL_YOU,
+    STUDIO_DARK,
+    AMOLED_DARK
+}
+
+data class Transform(
+    val position: Vec3 = Vec3.ZERO,
+    val rotationDeg: Vec3 = Vec3.ZERO,
+    val scale: Vec3 = Vec3.ONE
+) {
+    fun toMatrix(): Mat4 = Mat4.fromTRS(position, rotationDeg, scale)
+
+    fun deepCopy(): Transform = Transform(
+        position = Vec3(position.x, position.y, position.z),
+        rotationDeg = Vec3(rotationDeg.x, rotationDeg.y, rotationDeg.z),
+        scale = Vec3(scale.x, scale.y, scale.z)
+    )
+}
+
+data class MaterialData(
+    val name: String = "DefaultMaterial",
+    val baseColor: FloatArray = floatArrayOf(0.78f, 0.80f, 0.84f, 1.0f),
+    val metallic: Float = 0.0f,
+    val roughness: Float = 0.55f,
+    val emissiveColor: FloatArray = floatArrayOf(0.0f, 0.0f, 0.0f),
+    val emissiveStrength: Float = 0.0f,
+    val opacity: Float = 1.0f,
+    val doubleSided: Boolean = false,
+    val albedoTextureUri: String? = null,
+    val normalTextureUri: String? = null,
+    val roughnessTextureUri: String? = null,
+    val metallicTextureUri: String? = null
+) {
+    fun deepCopy(): MaterialData = copy(
+        baseColor = baseColor.copyOf(),
+        emissiveColor = emissiveColor.copyOf()
+    )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MaterialData) return false
+        return name == other.name &&
+            baseColor.contentEquals(other.baseColor) &&
+            metallic == other.metallic &&
+            roughness == other.roughness &&
+            emissiveColor.contentEquals(other.emissiveColor) &&
+            emissiveStrength == other.emissiveStrength &&
+            opacity == other.opacity &&
+            doubleSided == other.doubleSided &&
+            albedoTextureUri == other.albedoTextureUri &&
+            normalTextureUri == other.normalTextureUri &&
+            roughnessTextureUri == other.roughnessTextureUri &&
+            metallicTextureUri == other.metallicTextureUri
+    }
+
+    override fun hashCode(): Int {
+        var result = name.hashCode()
+        result = 31 * result + baseColor.contentHashCode()
+        result = 31 * result + metallic.hashCode()
+        result = 31 * result + roughness.hashCode()
+        result = 31 * result + emissiveColor.contentHashCode()
+        result = 31 * result + emissiveStrength.hashCode()
+        result = 31 * result + opacity.hashCode()
+        result = 31 * result + doubleSided.hashCode()
+        result = 31 * result + (albedoTextureUri?.hashCode() ?: 0)
+        result = 31 * result + (normalTextureUri?.hashCode() ?: 0)
+        result = 31 * result + (roughnessTextureUri?.hashCode() ?: 0)
+        result = 31 * result + (metallicTextureUri?.hashCode() ?: 0)
+        return result
+    }
+}
+
+data class VertexWeight(
+    val boneId: String,
+    val weight: Float
+)
+
+data class MeshData(
+    val vertices: FloatArray,
+    val normals: FloatArray,
+    val uvs: FloatArray,
+    val indices: IntArray,
+    val vertexColors: FloatArray? = null,
+    val weights: Map<Int, List<VertexWeight>> = emptyMap()
+) {
+    val vertexCount: Int
+        get() = vertices.size / 3
+
+    val triangleCount: Int
+        get() = indices.size / 3
+
+    fun recomputeNormals(): MeshData {
+        if (vertices.isEmpty()) return deepCopy()
+        try {
+            val nativeNormals: Any? = NativeMeshEngine.recomputeNormals(vertices, indices)
+            if (nativeNormals is FloatArray && nativeNormals.size == vertices.size) {
+                return copy(normals = nativeNormals)
+            }
+        } catch (_: Throwable) {
+            // Fall through to pure-Kotlin area-weighted normal calculation
+        }
+        return copy(normals = computeSmoothNormalsKotlin(vertices, indices))
+    }
+
+    fun computeAABB(): AABB {
+        val count = vertexCount
+        if (count <= 0) return AABB(Vec3.ZERO, Vec3.ZERO)
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        var i = 0
+        while (i + 2 < vertices.size) {
+            val x = vertices[i]
+            val y = vertices[i + 1]
+            val z = vertices[i + 2]
+            if (x < minX) minX = x
+            if (y < minY) minY = y
+            if (z < minZ) minZ = z
+            if (x > maxX) maxX = x
+            if (y > maxY) maxY = y
+            if (z > maxZ) maxZ = z
+            i += 3
+        }
+        return AABB(Vec3(minX, minY, minZ), Vec3(maxX, maxY, maxZ))
+    }
+
+    fun deepCopy(): MeshData = MeshData(
+        vertices = vertices.copyOf(),
+        normals = normals.copyOf(),
+        uvs = uvs.copyOf(),
+        indices = indices.copyOf(),
+        vertexColors = vertexColors?.copyOf(),
+        weights = weights.mapValues { (_, list) -> list.map { it.copy() } }
+    )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MeshData) return false
+        return vertices.contentEquals(other.vertices) &&
+            normals.contentEquals(other.normals) &&
+            uvs.contentEquals(other.uvs) &&
+            indices.contentEquals(other.indices) &&
+            ((vertexColors == null && other.vertexColors == null) ||
+                (vertexColors != null && other.vertexColors != null && vertexColors.contentEquals(other.vertexColors))) &&
+            weights == other.weights
+    }
+
+    override fun hashCode(): Int {
+        var result = vertices.contentHashCode()
+        result = 31 * result + normals.contentHashCode()
+        result = 31 * result + uvs.contentHashCode()
+        result = 31 * result + indices.contentHashCode()
+        result = 31 * result + (vertexColors?.contentHashCode() ?: 0)
+        result = 31 * result + weights.hashCode()
+        return result
+    }
+
+    companion object {
+        internal fun computeSmoothNormalsKotlin(vertices: FloatArray, indices: IntArray): FloatArray {
+            val out = FloatArray(vertices.size)
+            val vCount = vertices.size / 3
+            var t = 0
+            while (t + 2 < indices.size) {
+                val i0 = indices[t]
+                val i1 = indices[t + 1]
+                val i2 = indices[t + 2]
+                t += 3
+                if (i0 !in 0 until vCount || i1 !in 0 until vCount || i2 !in 0 until vCount) continue
+
+                val p0 = i0 * 3
+                val p1 = i1 * 3
+                val p2 = i2 * 3
+
+                val e1x = vertices[p1] - vertices[p0]
+                val e1y = vertices[p1 + 1] - vertices[p0 + 1]
+                val e1z = vertices[p1 + 2] - vertices[p0 + 2]
+
+                val e2x = vertices[p2] - vertices[p0]
+                val e2y = vertices[p2 + 1] - vertices[p0 + 1]
+                val e2z = vertices[p2 + 2] - vertices[p0 + 2]
+
+                val nx = e1y * e2z - e1z * e2y
+                val ny = e1z * e2x - e1x * e2z
+                val nz = e1x * e2y - e1y * e2x
+
+                out[p0] += nx; out[p0 + 1] += ny; out[p0 + 2] += nz
+                out[p1] += nx; out[p1 + 1] += ny; out[p1 + 2] += nz
+                out[p2] += nx; out[p2 + 1] += ny; out[p2 + 2] += nz
+            }
+
+            var v = 0
+            while (v + 2 < out.size) {
+                val nx = out[v]
+                val ny = out[v + 1]
+                val nz = out[v + 2]
+                val len = sqrt(nx * nx + ny * ny + nz * nz)
+                if (len > 1e-8f) {
+                    val inv = 1f / len
+                    out[v] = nx * inv
+                    out[v + 1] = ny * inv
+                    out[v + 2] = nz * inv
+                } else {
+                    out[v] = 0f
+                    out[v + 1] = 1f
+                    out[v + 2] = 0f
+                }
+                v += 3
+            }
+            return out
+        }
+    }
+}
+
+data class LightData(
+    val kind: LightKind = LightKind.DIRECTIONAL,
+    val color: FloatArray = floatArrayOf(1.0f, 0.98f, 0.94f),
+    val intensity: Float = 1.5f,
+    val range: Float = 20.0f,
+    val spotInnerAngleDeg: Float = 25.0f,
+    val spotOuterAngleDeg: Float = 45.0f,
+    val castShadows: Boolean = true
+) {
+    fun deepCopy(): LightData = copy(color = color.copyOf())
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is LightData) return false
+        return kind == other.kind &&
+            color.contentEquals(other.color) &&
+            intensity == other.intensity &&
+            range == other.range &&
+            spotInnerAngleDeg == other.spotInnerAngleDeg &&
+            spotOuterAngleDeg == other.spotOuterAngleDeg &&
+            castShadows == other.castShadows
+    }
+
+    override fun hashCode(): Int {
+        var result = kind.hashCode()
+        result = 31 * result + color.contentHashCode()
+        result = 31 * result + intensity.hashCode()
+        result = 31 * result + range.hashCode()
+        result = 31 * result + spotInnerAngleDeg.hashCode()
+        result = 31 * result + spotOuterAngleDeg.hashCode()
+        result = 31 * result + castShadows.hashCode()
+        return result
+    }
+}
+
+data class BoneData(
+    val length: Float = 0.5f,
+    val headOffset: Vec3 = Vec3.ZERO,
+    val tailOffset: Vec3 = Vec3(0f, 0.5f, 0f),
+    val rollDeg: Float = 0f,
+    val restPosition: Vec3 = Vec3.ZERO,
+    val restRotationDeg: Vec3 = Vec3.ZERO,
+    val rigTag: String? = null
+) {
+    fun deepCopy(): BoneData = copy(
+        headOffset = Vec3(headOffset.x, headOffset.y, headOffset.z),
+        tailOffset = Vec3(tailOffset.x, tailOffset.y, tailOffset.z),
+        restPosition = Vec3(restPosition.x, restPosition.y, restPosition.z),
+        restRotationDeg = Vec3(restRotationDeg.x, restRotationDeg.y, restRotationDeg.z)
+    )
+}
+
+data class SceneNode(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val type: NodeType = NodeType.MESH,
+    val parentId: String? = null,
+    val transform: Transform = Transform(),
+    val visible: Boolean = true,
+    val locked: Boolean = false,
+    val mesh: MeshData? = null,
+    val material: MaterialData = MaterialData(),
+    val light: LightData? = null,
+    val bone: BoneData? = null,
+    val metadata: Map<String, String> = emptyMap()
+) {
+    fun deepCopy(newId: String = id): SceneNode = SceneNode(
+        id = newId,
+        name = name,
+        type = type,
+        parentId = parentId,
+        transform = transform.deepCopy(),
+        visible = visible,
+        locked = locked,
+        mesh = mesh?.deepCopy(),
+        material = material.deepCopy(),
+        light = light?.deepCopy(),
+        bone = bone?.deepCopy(),
+        metadata = metadata.toMap()
+    )
+}
+
+data class Keyframe(
+    val timeSec: Float,
+    val value: Vec3,
+    val easing: EasingType = EasingType.LINEAR
+)
+
+data class AnimationTrack(
+    val nodeId: String,
+    val property: String,
+    val keyframes: List<Keyframe> = emptyList()
+)
+
+data class AnimationClip(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Clip_01",
+    val durationSec: Float = 2.0f,
+    val fps: Int = 30,
+    val loop: Boolean = true,
+    val tracks: List<AnimationTrack> = emptyList()
+)
+
+data class ProjectMetadata(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Untitled Scene",
+    val author: String = "",
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val modifiedAtEpochMs: Long = System.currentTimeMillis(),
+    val schemaVersion: Int = 1,
+    val unitSystem: UnitSystem = UnitSystem.METERS
+)
+
+data class StudioScene(
+    val metadata: ProjectMetadata = ProjectMetadata(),
+    val nodes: List<SceneNode> = emptyList(),
+    val clips: List<AnimationClip> = emptyList(),
+    val activeClipId: String? = null,
+    val ambientColor: FloatArray = floatArrayOf(0.18f, 0.20f, 0.24f),
+    val backgroundColor: FloatArray = floatArrayOf(0.11f, 0.12f, 0.15f)
+) {
+    fun findNode(id: String): SceneNode? = nodes.firstOrNull { it.id == id }
+
+    fun getChildren(parentId: String?): List<SceneNode> = nodes.filter { it.parentId == parentId }
+
+    fun getWorldMatrix(nodeId: String): Mat4 {
+        val chain = ArrayList<SceneNode>()
+        val visited = HashSet<String>()
+        var current = findNode(nodeId)
+        while (current != null && visited.add(current.id)) {
+            chain.add(current)
+            val pid = current.parentId
+            current = if (pid != null) findNode(pid) else null
+        }
+        if (chain.isEmpty()) {
+            return Mat4.fromTRS(Vec3.ZERO, Vec3.ZERO, Vec3.ONE)
+        }
+        var world = chain.last().transform.toMatrix()
+        for (i in chain.size - 2 downTo 0) {
+            world = world * chain[i].transform.toMatrix()
+        }
+        return world
+    }
+
+    fun deepCopy(): StudioScene = StudioScene(
+        metadata = metadata.copy(),
+        nodes = nodes.map { it.deepCopy() },
+        clips = clips.map { clip ->
+            clip.copy(
+                tracks = clip.tracks.map { track ->
+                    track.copy(keyframes = track.keyframes.map { it.copy(value = Vec3(it.value.x, it.value.y, it.value.z)) })
+                }
+            )
+        },
+        activeClipId = activeClipId,
+        ambientColor = ambientColor.copyOf(),
+        backgroundColor = backgroundColor.copyOf()
+    )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is StudioScene) return false
+        return metadata == other.metadata &&
+            nodes == other.nodes &&
+            clips == other.clips &&
+            activeClipId == other.activeClipId &&
+            ambientColor.contentEquals(other.ambientColor) &&
+            backgroundColor.contentEquals(other.backgroundColor)
+    }
+
+    override fun hashCode(): Int {
+        var result = metadata.hashCode()
+        result = 31 * result + nodes.hashCode()
+        result = 31 * result + clips.hashCode()
+        result = 31 * result + (activeClipId?.hashCode() ?: 0)
+        result = 31 * result + ambientColor.contentHashCode()
+        result = 31 * result + backgroundColor.contentHashCode()
+        return result
+    }
+}
+
+data class StudioSettings(
+    val unitSystem: UnitSystem = UnitSystem.METERS,
+    val themePreset: ThemePreset = ThemePreset.STUDIO_DARK,
+    val shadingMode: ShadingMode = ShadingMode.PBR,
+    val showGrid: Boolean = true,
+    val showAxes: Boolean = true,
+    val showWireframeOverlay: Boolean = false,
+    val snapToGrid: Boolean = false,
+    val gridStep: Float = 0.5f,
+    val angleSnapDeg: Float = 15.0f,
+    val autosaveIntervalSec: Int = 120,
+    val undoHistoryLimit: Int = 50
+)
