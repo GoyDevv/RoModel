@@ -682,12 +682,13 @@ private class FilamentSession private constructor(
                     resourceLoader.loadResources(asset)
                     asset.releaseSourceData()
                     val gridEntity = asset.getFirstEntityByName("__ROMODEL_FLOOR_GRID__")
-                    if (gridEntity != 0) {
-                        val rm = engine.renderableManager
-                        if (rm.hasComponent(gridEntity)) {
-                            val ri = rm.getInstance(gridEntity)
-                            rm.setCastShadows(ri, false)
-                            rm.setReceiveShadows(ri, false)
+                    val rm = engine.renderableManager
+                    for (ent in asset.entities) {
+                        if (rm.hasComponent(ent)) {
+                            val ri = rm.getInstance(ent)
+                            val isGrid = (ent == gridEntity)
+                            rm.setCastShadows(ri, !isGrid)
+                            rm.setReceiveShadows(ri, !isGrid)
                         }
                     }
                     filamentScene.addEntities(asset.entities)
@@ -748,12 +749,13 @@ private class FilamentSession private constructor(
 
             val shadowOpts = LightManager.ShadowOptions().apply {
                 mapSize = clampedShadowMapSize
-                constantBias = 0.006f
-                normalBias = 2.2f
+                constantBias = 0.001f
+                normalBias = 1.0f
                 shadowNearHint = 0.5f
-                shadowFarHint = 24f
+                shadowFarHint = 80f
+                shadowCascades = 2
                 stable = true
-                lispsm = false
+                lispsm = true
                 screenSpaceContactShadows = false
             }
 
@@ -1137,10 +1139,10 @@ private class FilamentSession private constructor(
 
             // Fog
             view.fogOptions = view.fogOptions.apply {
-                enabled = if (isSolid || isMatCap) false else pp.fogEnabled
+                enabled = pp.fogEnabled
                 density = pp.fogDensity
                 distance = pp.fogDistance
-                cutOffDistance = pp.fogCutOffDistance
+                cutOffDistance = if (pp.fogCutOffDistance >= 9000f) Float.POSITIVE_INFINITY else pp.fogCutOffDistance
                 height = pp.fogHeight
                 heightFalloff = pp.fogHeightFalloff
                 maximumOpacity = pp.fogMaxOpacity

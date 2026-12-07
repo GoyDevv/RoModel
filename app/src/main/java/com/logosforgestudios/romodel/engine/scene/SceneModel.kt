@@ -158,16 +158,16 @@ data class PostProcessSettings(
     val vignetteFeather: Float = 0.5f,
     // Fog
     val fogEnabled: Boolean = false,
-    val fogDensity: Float = 0.05f,
-    val fogDistance: Float = 6.0f,
-    val fogCutOffDistance: Float = 1000.0f,
-    val fogHeight: Float = 0.0f,
-    val fogHeightFalloff: Float = 1.0f,
-    val fogMaxOpacity: Float = 1.0f,
+    val fogDensity: Float = 0.18f,
+    val fogDistance: Float = 0.5f,
+    val fogCutOffDistance: Float = 10000.0f,
+    val fogHeight: Float = 3.0f,
+    val fogHeightFalloff: Float = 0.05f,
+    val fogMaxOpacity: Float = 0.95f,
     val fogColorFromIbl: Boolean = false,
     val fogInScatteringStart: Float = 0.0f,
     val fogInScatteringSize: Float = -1.0f,
-    val fogColor: FloatArray = floatArrayOf(0.11f, 0.13f, 0.17f),
+    val fogColor: FloatArray = floatArrayOf(0.45f, 0.52f, 0.64f),
     // Anti-Aliasing, Dithering & Pipeline
     val fxaaEnabled: Boolean = true,
     val msaaEnabled: Boolean = false,
@@ -770,7 +770,7 @@ data class StudioScene(
 
 data class StudioSettings(
     val unitSystem: UnitSystem = UnitSystem.METERS,
-    val themePreset: ThemePreset = ThemePreset.STUDIO_DARK,
+    val themePreset: ThemePreset = ThemePreset.DYNAMIC_MATERIAL_YOU,
     val shadingMode: ShadingMode = ShadingMode.PBR,
     val showGrid: Boolean = true,
     val showAxes: Boolean = true,

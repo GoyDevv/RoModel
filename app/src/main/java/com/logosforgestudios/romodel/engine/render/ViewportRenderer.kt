@@ -126,10 +126,10 @@ class OrbitCamera(
     }
 
     fun reset() {
-        target = Vec3.ZERO
-        distance = 8.5f
+        target = Vec3(0f, 0.5f, 0f)
+        distance = 7.2f
         yawDeg = 38f
-        pitchDeg = 26f
+        pitchDeg = 24f
         fovDeg = 52f
     }
 

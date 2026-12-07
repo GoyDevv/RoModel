@@ -144,23 +144,65 @@ fun StudioScreen(
     }
 
     val onFrameCamera: () -> Unit = {
-        val selected = state.selectedNodeId?.let { id -> state.scene.findNode(id) }
-        val mesh = selected?.mesh
-        if (selected != null && mesh != null) {
+        val scene = state.scene
+        val selected = state.selectedNodeId?.let { id -> scene.findNode(id) }
+        fun collectSubtree(rootId: String): List<com.logosforgestudios.romodel.engine.scene.SceneNode> {
+            val result = ArrayList<com.logosforgestudios.romodel.engine.scene.SceneNode>()
+            val queue = ArrayDeque<String>()
+            queue.add(rootId)
+            val visited = HashSet<String>()
+            while (queue.isNotEmpty()) {
+                val cid = queue.removeFirst()
+                if (!visited.add(cid)) continue
+                val n = scene.findNode(cid) ?: continue
+                result.add(n)
+                for (child in scene.getChildren(cid)) {
+                    queue.add(child.id)
+                }
+            }
+            return result
+        }
+        val targetNodes = if (selected != null) {
+            collectSubtree(selected.id)
+        } else {
+            scene.nodes.filter { it.visible && it.type == com.logosforgestudios.romodel.engine.scene.NodeType.MESH }
+        }
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        var foundBounds = false
+        for (node in targetNodes) {
+            val mesh = node.mesh ?: continue
+            if (!node.visible || mesh.vertexCount <= 0) continue
             val localAabb = mesh.computeAABB()
-            val pos = selected.transform.position
-            val scl = selected.transform.scale
-            val worldMin = Vec3(
-                pos.x + localAabb.min.x * scl.x,
-                pos.y + localAabb.min.y * scl.y,
-                pos.z + localAabb.min.z * scl.z
+            val world = scene.getWorldMatrix(node.id)
+            val mn = localAabb.min
+            val mx = localAabb.max
+            val corners = arrayOf(
+                Vec3(mn.x, mn.y, mn.z), Vec3(mx.x, mn.y, mn.z),
+                Vec3(mx.x, mx.y, mn.z), Vec3(mn.x, mx.y, mn.z),
+                Vec3(mn.x, mn.y, mx.z), Vec3(mx.x, mn.y, mx.z),
+                Vec3(mx.x, mx.y, mx.z), Vec3(mn.x, mx.y, mx.z)
             )
-            val worldMax = Vec3(
-                pos.x + localAabb.max.x * scl.x,
-                pos.y + localAabb.max.y * scl.y,
-                pos.z + localAabb.max.z * scl.z
-            )
-            renderer.camera.frameAABB(AABB(worldMin, worldMax))
+            for (c in corners) {
+                val wp = world.transformPoint(c)
+                if (wp.x < minX) minX = wp.x
+                if (wp.y < minY) minY = wp.y
+                if (wp.z < minZ) minZ = wp.z
+                if (wp.x > maxX) maxX = wp.x
+                if (wp.y > maxY) maxY = wp.y
+                if (wp.z > maxZ) maxZ = wp.z
+                foundBounds = true
+            }
+        }
+        if (foundBounds) {
+            renderer.camera.frameAABB(AABB(Vec3(minX, minY, minZ), Vec3(maxX, maxY, maxZ)))
+        } else if (selected != null) {
+            val wp = scene.getWorldMatrix(selected.id).transformPoint(Vec3.ZERO)
+            renderer.camera.frameAABB(AABB(wp - Vec3(0.6f, 0.6f, 0.6f), wp + Vec3(0.6f, 0.6f, 0.6f)))
         } else {
             renderer.camera.reset()
         }
