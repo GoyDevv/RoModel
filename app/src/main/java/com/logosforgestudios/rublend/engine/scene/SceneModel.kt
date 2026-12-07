@@ -77,7 +77,7 @@ data class Transform(
     val rotationDeg: Vec3 = Vec3.ZERO,
     val scale: Vec3 = Vec3.ONE
 ) {
-    fun toMatrix(): Mat4 = Mat4.fromTRS(position, rotationDeg, scale)
+    fun toMatrix(): Mat4 = Mat4.fromTRS(position, Quat.fromEulerDeg(rotationDeg), scale)
 
     fun deepCopy(): Transform = Transform(
         position = Vec3(position.x, position.y, position.z),
@@ -393,7 +393,8 @@ data class ProjectMetadata(
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val modifiedAtEpochMs: Long = System.currentTimeMillis(),
     val schemaVersion: Int = 1,
-    val unitSystem: UnitSystem = UnitSystem.METERS
+    val unitSystem: UnitSystem = UnitSystem.METERS,
+    val objectCount: Int = 0
 )
 
 data class StudioScene(
@@ -418,7 +419,7 @@ data class StudioScene(
             current = if (pid != null) findNode(pid) else null
         }
         if (chain.isEmpty()) {
-            return Mat4.fromTRS(Vec3.ZERO, Vec3.ZERO, Vec3.ONE)
+            return Mat4.identity()
         }
         var world = chain.last().transform.toMatrix()
         for (i in chain.size - 2 downTo 0) {
@@ -475,5 +476,6 @@ data class StudioSettings(
     val gridStep: Float = 0.5f,
     val angleSnapDeg: Float = 15.0f,
     val autosaveIntervalSec: Int = 120,
-    val undoHistoryLimit: Int = 50
+    val undoHistoryLimit: Int = 50,
+    val setupComplete: Boolean = false
 )

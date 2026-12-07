@@ -979,16 +979,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun undo() {
         val state = _uiState.value
         val workingScene = state.scene.deepCopy()
+        val undoName = undoManager.undoLabel ?: "action"
         val restored = undoManager.undo(workingScene) ?: return
-        val validSelection = state.selectedNodeId?.takeIf { id -> workingScene.findNode(id) != null }
+        val validSelection = state.selectedNodeId?.takeIf { id -> restored.findNode(id) != null }
 
         _uiState.update { current ->
             current.copy(
-                scene = workingScene,
+                scene = restored,
                 selectedNodeId = validSelection,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
-                statusMessage = "Undid ${restored.label}",
+                statusMessage = "Undid $undoName",
                 sceneVersion = current.sceneVersion + 1
             )
         }
@@ -997,16 +998,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun redo() {
         val state = _uiState.value
         val workingScene = state.scene.deepCopy()
+        val redoName = undoManager.redoLabel ?: "action"
         val restored = undoManager.redo(workingScene) ?: return
-        val validSelection = state.selectedNodeId?.takeIf { id -> workingScene.findNode(id) != null }
+        val validSelection = state.selectedNodeId?.takeIf { id -> restored.findNode(id) != null }
 
         _uiState.update { current ->
             current.copy(
-                scene = workingScene,
+                scene = restored,
                 selectedNodeId = validSelection,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
-                statusMessage = "Redid ${restored.label}",
+                statusMessage = "Redid $redoName",
                 sceneVersion = current.sceneVersion + 1
             )
         }

@@ -173,7 +173,8 @@ object ProjectStorage {
             gridStep = prefs.getFloat("gridStep", defaults.gridStep),
             angleSnapDeg = prefs.getFloat("angleSnapDeg", defaults.angleSnapDeg),
             autosaveIntervalSec = prefs.getInt("autosaveIntervalSec", defaults.autosaveIntervalSec),
-            undoHistoryLimit = prefs.getInt("undoHistoryLimit", defaults.undoHistoryLimit)
+            undoHistoryLimit = prefs.getInt("undoHistoryLimit", defaults.undoHistoryLimit),
+            setupComplete = prefs.getBoolean("setupComplete", defaults.setupComplete)
         )
     }
 
@@ -191,6 +192,7 @@ object ProjectStorage {
             .putFloat("angleSnapDeg", settings.angleSnapDeg)
             .putInt("autosaveIntervalSec", settings.autosaveIntervalSec)
             .putInt("undoHistoryLimit", settings.undoHistoryLimit)
+            .putBoolean("setupComplete", settings.setupComplete)
             .apply()
     }
 
@@ -224,6 +226,7 @@ object ProjectStorage {
         val updatedMeta = scene.metadata.copy(
             id = sanitizeId(scene.metadata.id.ifBlank { UUID.randomUUID().toString() }),
             modifiedAtEpochMs = now,
+            objectCount = scene.nodes.size,
             schemaVersion = CURRENT_SCHEMA_VERSION
         )
         val sceneToWrite = scene.copy(metadata = updatedMeta)
@@ -799,6 +802,7 @@ object ProjectStorage {
         put("modifiedAtEpochMs", meta.modifiedAtEpochMs)
         put("schemaVersion", meta.schemaVersion)
         put("unitSystem", meta.unitSystem.name)
+        put("objectCount", meta.objectCount)
     }
 
     private fun deserializeMetadata(obj: JSONObject, fallbackId: String): ProjectMetadata {
@@ -810,7 +814,8 @@ object ProjectStorage {
             createdAtEpochMs = obj.optLong("createdAtEpochMs", now),
             modifiedAtEpochMs = obj.optLong("modifiedAtEpochMs", now),
             schemaVersion = obj.optInt("schemaVersion", CURRENT_SCHEMA_VERSION),
-            unitSystem = parseEnum(obj.optString("unitSystem", null), UnitSystem.METERS)
+            unitSystem = parseEnum(obj.optString("unitSystem", null), UnitSystem.METERS),
+            objectCount = obj.optInt("objectCount", 0)
         )
     }
 

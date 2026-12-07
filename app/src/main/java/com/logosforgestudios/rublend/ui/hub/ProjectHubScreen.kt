@@ -90,7 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.logosforgestudios.rublend.engine.io.ProjectStorage
-import com.logosforgestudios.rublend.engine.io.ProjectSummary
+import com.logosforgestudios.rublend.engine.scene.ProjectMetadata
 import com.logosforgestudios.rublend.engine.scene.StudioSettings
 import com.logosforgestudios.rublend.engine.scene.ThemePreset
 import com.logosforgestudios.rublend.engine.scene.UnitSystem
@@ -157,13 +157,13 @@ fun ProjectHubScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var projects by remember { mutableStateOf<List<ProjectSummary>>(emptyList()) }
+    var projects by remember { mutableStateOf<List<ProjectMetadata>>(emptyList()) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var activeFilter by remember { mutableStateOf(HubFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
 
     var createDialogTemplate by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var pendingDeleteProject by remember { mutableStateOf<ProjectMetadata?>(null) }
 
     LaunchedEffect(refreshTrigger) {
         projects = withContext(Dispatchers.IO) {
@@ -320,7 +320,7 @@ fun ProjectHubScreen(
                         ) { project ->
                             ProjectCard(
                                 project = project,
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier,
                                 onOpen = { onOpenProject(project.id) },
                                 onDuplicate = {
                                     scope.launch {
@@ -366,8 +366,9 @@ fun ProjectHubScreen(
                 scope.launch {
                     val createdId = withContext(Dispatchers.IO) {
                         val scene = ProjectStorage.createProjectFromTemplate(
-                            templateName = templateName,
-                            projectName = projectName,
+                            context = context,
+                            name = projectName,
+                            template = templateName,
                             unitSystem = unitSystem
                         )
                         ProjectStorage.saveProject(context, scene)
@@ -840,7 +841,7 @@ private fun TemplateCarousel(
 
 @Composable
 private fun ProjectCard(
-    project: ProjectSummary,
+    project: ProjectMetadata,
     modifier: Modifier = Modifier,
     onOpen: () -> Unit,
     onDuplicate: () -> Unit,

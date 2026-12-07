@@ -255,7 +255,7 @@ fun StudioScreen(
                         }
 
                         // Top-Center Floating Status Toast Pill
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = !state.statusMessage.isNullOrBlank(),
                             enter = fadeIn(tween(180)) + slideInVertically { -it },
                             exit = fadeOut(tween(220)) + slideOutVertically { -it },
@@ -267,7 +267,7 @@ fun StudioScreen(
                         }
 
                         // Bottom-Center Contextual Edit-Mode Action Bar
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = isEditMode,
                             enter = fadeIn(tween(200)) + slideInVertically(
                                 animationSpec = spring(
