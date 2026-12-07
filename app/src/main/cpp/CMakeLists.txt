@@ -1,19 +1,19 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-project("rublend_native" LANGUAGES CXX)
+project("romodel_native" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(
-    rublend_native
+    romodel_native
     SHARED
-    rublend_native.cpp
+    romodel_native.cpp
 )
 
 target_compile_options(
-    rublend_native
+    romodel_native
     PRIVATE
     -Wall
     -Wextra
@@ -33,7 +33,7 @@ find_library(
 )
 
 target_link_libraries(
-    rublend_native
+    romodel_native
     ${log-lib}
     ${android-lib}
 )

@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.logosforgestudios.rublend"
+    namespace = "com.logosforgestudios.romodel"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.logosforgestudios.rublend"
+        applicationId = "com.logosforgestudios.romodel"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

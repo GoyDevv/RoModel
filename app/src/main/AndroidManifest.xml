@@ -6,15 +6,15 @@
         android:required="true" />
 
     <application
-        android:name=".RuBlendApp"
+        android:name=".RoModelApp"
         android:allowBackup="true"
         android:hardwareAccelerated="true"
-        android:icon="@drawable/ic_rublend_launcher"
+        android:icon="@drawable/ic_romodel_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
-        android:roundIcon="@drawable/ic_rublend_launcher"
+        android:roundIcon="@drawable/ic_romodel_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.RuBlend">
+        android:theme="@style/Theme.RoModel">
 
         <activity
             android:name=".MainActivity"

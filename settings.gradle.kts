@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "RuBlend"
+rootProject.name = "RoModel"
 include(":app")

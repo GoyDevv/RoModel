@@ -1,4 +1,4 @@
-name: RuBlend Universal Signed APK
+name: RoModel Universal Signed APK
 
 on:
   push:
@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout RuBlend
+      - name: Checkout RoModel
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -56,13 +56,13 @@ jobs:
           KEYSTORE_B64: ${{ secrets.RUBLEND_KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/rublend-release.keystore"
-            echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/rublend-release.keystore" >> "$GITHUB_ENV"
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/romodel-release.keystore"
+            echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/romodel-release.keystore" >> "$GITHUB_ENV"
             echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "Release keystore decoded successfully."
+            echo "RoModel release keystore decoded successfully."
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::RUBLEND_KEYSTORE_B64 secret not set; APK will be built unsigned."
+            echo "::warning::RUBLEND_KEYSTORE_B64 secret not set; RoModel APK will be built unsigned."
           fi
 
       - name: Build Universal Release APK (armeabi-v7a + arm64-v8a + x86_64)
@@ -79,16 +79,16 @@ jobs:
           ls -lh "$APK_DIR"
           APK=$(find "$APK_DIR" -name "*.apk" | head -n 1)
           test -n "$APK"
-          echo "Inspecting native libraries in $APK:"
+          echo "Inspecting RoModel native libraries in $APK:"
           unzip -l "$APK" | grep "lib/"
           if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
           fi
-          cp "$APK" "$RUNNER_TEMP/RuBlend-universal-release.apk"
+          cp "$APK" "$RUNNER_TEMP/RoModel-universal-release.apk"
 
       - name: Upload Universal Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RuBlend-universal-release-apk
-          path: ${{ runner.temp }}/RuBlend-universal-release.apk
+          name: RoModel-universal-release-apk
+          path: ${{ runner.temp }}/RoModel-universal-release.apk
           retention-days: 30

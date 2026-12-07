@@ -1,22 +1,50 @@
-# RuBlend
+# RoModel
 
-Native Android 3D modeling, sculpting, rigging, keyframe animation, and rendering studio built with **Material You (Material 3) Jetpack Compose**, **OpenGL ES 3.0**, and a **C++17 NDK mesh engine** (`armeabi-v7a` 32-bit + `arm64-v8a` / `x86_64` 64-bit universal APK).
+**RoModel** (`com.logosforgestudios.romodel`) is a landscape-first Android 3D modeling, rigging, lighting, and Google Filament PBR studio built with Material You (Material 3) Jetpack Compose. Powered by a native C++17 NDK mesh engine, it brings real-time physically based rendering, skeletal animation, and multi-format export directly to Android devices.
 
-- **Package:** `com.logosforgestudios.rublend`
-- **Orientation:** Locked Landscape (`sensorLandscape`)
+- **Repository:** [https://github.com/GoyDevv/RoModel](https://github.com/GoyDevv/RoModel)
+- **Package:** `com.logosforgestudios.romodel`
+- **Orientation:** Landscape (`sensorLandscape`)
 
-## Core Architecture
-- **Native C++17 Engine (`app/src/main/cpp/`):** Möller–Trumbore ray-triangle picking, smooth area-weighted vertex normal computation, and multi-brush sculpt deformation compiled for 32-bit and 64-bit Android ABIs.
-- **OpenGL ES 3.0 Viewport (`engine/render/`):** Real-time PBR/Solid/MatCap/Wireframe/X-Ray shading, infinite distance-faded floor grid, interactive 3D Move/Rotate/Scale gizmos, bone hierarchy overlay, and offscreen PNG rendering.
-- **Mesh Modeling & Sculpting (`engine/mesh/`):** Procedural primitives (Cube, UV/Ico Sphere, Cylinder, Cone, Torus, Plane, Capsule, Pyramid, Terrain), Extrude, Inset, Subdivide, Bevel, Merge, Flip Normals, Mirror, Array, UV Projection, and Grab/Inflate/Smooth/Crease/Flatten sculpt brushes.
-- **Rigging & Keyframe Animation (`engine/rig/`, `engine/anim/`):** Bone hierarchies, 1-click R6 & R15 character rig templates, automatic inverse-distance vertex weights, Linear Blend Skinning, 2-bone analytical IK, and a dope-sheet timeline with Linear/EaseIn/EaseOut/EaseInOut/Step interpolation.
-- **Import / Export (`engine/io/`):** Native `.rublend` JSON project storage, `.obj`/`.mtl` import & export, `.stl` import & export, binary `.glb` (glTF 2.0) export, and `.rbxmx` XML model/animation export.
+## Features
 
-## GitHub Actions Universal Signed APK
-Workflow: `.github/workflows/android-apk.yml`
+- **Google Filament Vulkan/GLES PBR + Studio IBL Reflections:** Real-time physically based shading with Vulkan and OpenGL ES backends and studio image-based lighting reflections.
+- **Manageable Post-Processing:** Per-scene toggles and controls for Tone Mapping (ACES, AgX, Filmic, Linear), Bloom, SSAO, Vignette, Fog, and FXAA.
+- **Recursive Hierarchy Explorer:** Nested scene tree with inline visibility checkboxes for organizing complex models, rigs, and lights.
+- **Unified Collapsible Properties:** Streamlined inspector with collapsible sections and unlimited numeric transform inputs for position, rotation, and scale.
+- **Custom Parts & Procedural Primitives:** Create and edit custom parts alongside procedural primitives, mesh operations, and sculpting tools.
+- **All 5 Light Types:** Full scene lighting support for Directional, Sun, Point, Spot, and Focused Spot lights.
+- **R6/R15 Skeletal Rigging & Keyframe Timeline:** Built-in R6 and R15 character rig templates, bone hierarchies, skinning, and a keyframe animation timeline.
+- **Full-Screen Video/Memory Settings:** Dedicated full-screen configuration for rendering backend, quality scaling, and memory budgets.
+- **Multi-Format Export:** Native `.romodel` project format plus `.obj`, `.stl`, `.glb`, `.rbxmx`, and offscreen PNG export.
 
-Required repository secrets for release signing:
-- `RUBLEND_KEYSTORE_B64` — Base64-encoded PKCS12 release keystore
-- `RUBLEND_KEYSTORE_PASSWORD` — Keystore password
-- `RUBLEND_KEY_ALIAS` — Signing key alias (`logosforgestudios`)
-- `RUBLEND_KEY_PASSWORD` — Signing key password
+## Screenshots
+
+_Screenshots coming soon._
+
+## Architecture
+
+| Layer | Technology |
+| :--- | :--- |
+| **UI & App Framework** | Kotlin + Jetpack Compose (Material 3 / Material You) |
+| **3D Renderer** | Google Filament `1.69.5` (Vulkan / OpenGL ES) |
+| **Native Mesh Engine** | C++17 Android NDK (`libromodel_core.so`) |
+| **Packaging** | Universal 32-bit + 64-bit APK (`armeabi-v7a`, `arm64-v8a`, `x86_64`) |
+
+## Building from Source
+
+### Prerequisites
+
+- **JDK 17**
+- **Android SDK 35** (`platforms;android-35`, `build-tools;35.0.0`)
+- **Android NDK** (`26.3.11579264`) and **CMake** (`3.22.1`)
+
+### Build Release APK
+
+```bash
+git clone https://github.com/GoyDevv/RoModel.git
+cd RoModel
+./gradlew assembleRelease
+```
+
+The universal release APK is output to `app/build/outputs/apk/release/`.
