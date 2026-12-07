@@ -16,6 +16,7 @@ import com.logosforgestudios.rublend.engine.rig.RiggingEngine
 import com.logosforgestudios.rublend.engine.scene.AnimationClip
 import com.logosforgestudios.rublend.engine.scene.BoneData
 import com.logosforgestudios.rublend.engine.scene.EasingType
+import com.logosforgestudios.rublend.engine.scene.EnvironmentPreset
 import com.logosforgestudios.rublend.engine.scene.GizmoTool
 import com.logosforgestudios.rublend.engine.scene.InteractionMode
 import com.logosforgestudios.rublend.engine.scene.LightData
@@ -23,11 +24,14 @@ import com.logosforgestudios.rublend.engine.scene.LightKind
 import com.logosforgestudios.rublend.engine.scene.MaterialData
 import com.logosforgestudios.rublend.engine.scene.MeshData
 import com.logosforgestudios.rublend.engine.scene.NodeType
+import com.logosforgestudios.rublend.engine.scene.PostProcessSettings
 import com.logosforgestudios.rublend.engine.scene.ProjectMetadata
 import com.logosforgestudios.rublend.engine.scene.SceneNode
 import com.logosforgestudios.rublend.engine.scene.SculptBrush
 import com.logosforgestudios.rublend.engine.scene.ShadingMode
 import com.logosforgestudios.rublend.engine.scene.StudioScene
+import com.logosforgestudios.rublend.engine.scene.StudioSettings
+import com.logosforgestudios.rublend.engine.scene.ToneMappingMode
 import com.logosforgestudios.rublend.engine.scene.Transform
 import com.logosforgestudios.rublend.engine.undo.UndoManager
 import kotlinx.coroutines.Dispatchers
@@ -49,12 +53,13 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class InspectorTab {
-    OUTLINER,
-    TRANSFORM,
-    MATERIAL,
-    SCULPT,
-    RIG
+enum class InspectorTab(val label: String) {
+    OUTLINER("Hierarchy"),
+    POST_FX("Post-FX"),
+    TRANSFORM("Transform"),
+    MATERIAL("Material"),
+    SCULPT("Sculpt"),
+    RIG("Rig")
 }
 
 data class StudioUiState(
@@ -73,6 +78,12 @@ data class StudioUiState(
     val isPlaying: Boolean = false,
     val autoKey: Boolean = false,
     val fps: Int = 60,
+    val renderFps: Int = 60,
+    val gizmoSensitivity: Float = 1.0f,
+    val snapToGrid: Boolean = false,
+    val gridStep: Float = 0.5f,
+    val angleSnapDeg: Float = 15.0f,
+    val postProcessSelected: Boolean = false,
     val showGrid: Boolean = true,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -202,7 +213,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         sculptStrokeUndoCaptured = false
         _uiState.update { state ->
             val validId = id?.takeIf { targetId -> state.scene.findNode(targetId) != null }
-            state.copy(selectedNodeId = validId)
+            state.copy(selectedNodeId = validId, postProcessSelected = false)
+        }
+    }
+
+    fun selectPostProcess() {
+        gizmoDragUndoCaptured = false
+        sculptStrokeUndoCaptured = false
+        _uiState.update { state ->
+            state.copy(
+                postProcessSelected = true,
+                activeTab = InspectorTab.POST_FX,
+                inspectorExpanded = true
+            )
         }
     }
 
@@ -350,38 +373,120 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addObject(kind: String) = addPrimitive(kind)
 
-    fun addPrimitive(kind: String) {
+    fun addPrimitive(typeId: String) {
+        addPrimitiveInternal(typeId = typeId, parentId = null)
+    }
+
+    fun addChildPrimitive(parentId: String, typeId: String) {
+        addPrimitiveInternal(typeId = typeId, parentId = parentId)
+    }
+
+    fun addCustomPart(
+        name: String,
+        shape: String,
+        width: Float,
+        height: Float,
+        depth: Float,
+        segments: Int,
+        wallThickness: Float,
+        parentId: String? = null
+    ) {
         val state = _uiState.value
         val scene = state.scene
-        val normalized = kind.trim()
+        val validParentId = parentId?.takeIf { scene.findNode(it) != null }
+        val safeW = width.coerceIn(0.05f, 100f)
+        val safeH = height.coerceIn(0.05f, 100f)
+        val safeD = depth.coerceIn(0.05f, 100f)
+        val safeSegs = segments.coerceIn(3, 64)
+        val safeWall = wallThickness.coerceIn(0.02f, 10f)
+
+        val mesh = PrimitiveGenerator.createCustomPart(
+            shape = shape,
+            width = safeW,
+            height = safeH,
+            depth = safeD,
+            segments = safeSegs,
+            wallThickness = safeWall
+        )
+        val baseName = name.trim().ifEmpty { shape.trim().ifEmpty { "CustomPart" } }
+        val node = SceneNode(
+            id = UUID.randomUUID().toString(),
+            name = generateUniqueName(scene, baseName),
+            type = NodeType.MESH,
+            parentId = validParentId,
+            transform = Transform(position = Vec3(0f, safeH * 0.5f, 0f)),
+            mesh = mesh,
+            material = MaterialData(name = "${baseName}_Mat"),
+            metadata = mapOf(
+                "customPartShape" to shape,
+                "dimensions" to "${safeW}x${safeH}x${safeD}"
+            )
+        )
+
+        mutateScene(
+            undoLabel = "Add ${node.name}",
+            newSelectedId = node.id,
+            updateSelection = true,
+            status = "Added \"${node.name}\""
+        ) { current ->
+            current.copy(nodes = current.nodes + node)
+        }
+    }
+
+    private fun addPrimitiveInternal(typeId: String, parentId: String?) {
+        val state = _uiState.value
+        val scene = state.scene
+        val normalized = typeId.trim()
+        val validParentId = parentId?.takeIf { scene.findNode(it) != null }
 
         val addedNodes: List<SceneNode> = when (normalized.lowercase(Locale.US)) {
-            "cube" -> listOf(
-                createMeshNode(scene, "Cube", PrimitiveGenerator.createCube())
+            "cube", "box" -> listOf(
+                createMeshNode(scene, "Cube", PrimitiveGenerator.createCube(), parentId = validParentId)
             )
-            "uvsphere" -> listOf(
-                createMeshNode(scene, "UVSphere", PrimitiveGenerator.createUVSphere())
+            "uvsphere", "sphere" -> listOf(
+                createMeshNode(scene, "UVSphere", PrimitiveGenerator.createUVSphere(), parentId = validParentId)
             )
             "icosphere" -> listOf(
-                createMeshNode(scene, "IcoSphere", PrimitiveGenerator.createIcoSphere())
+                createMeshNode(scene, "IcoSphere", PrimitiveGenerator.createIcoSphere(), parentId = validParentId)
             )
             "cylinder" -> listOf(
-                createMeshNode(scene, "Cylinder", PrimitiveGenerator.createCylinder())
+                createMeshNode(scene, "Cylinder", PrimitiveGenerator.createCylinder(), parentId = validParentId)
             )
             "cone" -> listOf(
-                createMeshNode(scene, "Cone", PrimitiveGenerator.createCone())
+                createMeshNode(scene, "Cone", PrimitiveGenerator.createCone(), parentId = validParentId)
             )
             "torus" -> listOf(
-                createMeshNode(scene, "Torus", PrimitiveGenerator.createTorus())
+                createMeshNode(scene, "Torus", PrimitiveGenerator.createTorus(), parentId = validParentId)
             )
             "plane" -> listOf(
-                createMeshNode(scene, "Plane", PrimitiveGenerator.createPlane())
+                createMeshNode(scene, "Plane", PrimitiveGenerator.createPlane(), parentId = validParentId)
             )
             "capsule" -> listOf(
-                createMeshNode(scene, "Capsule", PrimitiveGenerator.createCapsule())
+                createMeshNode(scene, "Capsule", PrimitiveGenerator.createCapsule(), parentId = validParentId)
             )
             "pyramid" -> listOf(
-                createMeshNode(scene, "Pyramid", PrimitiveGenerator.createPyramid())
+                createMeshNode(scene, "Pyramid", PrimitiveGenerator.createPyramid(), parentId = validParentId)
+            )
+            "wedge" -> listOf(
+                createMeshNode(scene, "Wedge", PrimitiveGenerator.createWedge(), parentId = validParentId)
+            )
+            "cornerwedge" -> listOf(
+                createMeshNode(scene, "CornerWedge", PrimitiveGenerator.createCornerWedge(), parentId = validParentId)
+            )
+            "arch" -> listOf(
+                createMeshNode(scene, "Arch", PrimitiveGenerator.createArch(), parentId = validParentId)
+            )
+            "stairs" -> listOf(
+                createMeshNode(scene, "Stairs", PrimitiveGenerator.createStairs(), parentId = validParentId)
+            )
+            "pipe" -> listOf(
+                createMeshNode(scene, "Pipe", PrimitiveGenerator.createPipe(), parentId = validParentId)
+            )
+            "gear" -> listOf(
+                createMeshNode(scene, "Gear", PrimitiveGenerator.createGear(), parentId = validParentId)
+            )
+            "hollowbox" -> listOf(
+                createMeshNode(scene, "HollowBox", PrimitiveGenerator.createHollowBox(), parentId = validParentId)
             )
             "terrain" -> listOf(
                 createMeshNode(
@@ -393,7 +498,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         baseColor = floatArrayOf(0.36f, 0.52f, 0.34f, 1.0f),
                         roughness = 0.85f,
                         metallic = 0.0f
-                    )
+                    ),
+                    parentId = validParentId
                 )
             )
             "pointlight" -> listOf(
@@ -401,12 +507,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     id = UUID.randomUUID().toString(),
                     name = generateUniqueName(scene, "PointLight"),
                     type = NodeType.LIGHT,
+                    parentId = validParentId,
                     transform = Transform(position = Vec3(0f, 3.0f, 0f)),
                     light = LightData(
                         kind = LightKind.POINT,
                         color = floatArrayOf(1.0f, 0.96f, 0.90f),
                         intensity = 2.0f,
-                        range = 18.0f
+                        range = 18.0f,
+                        castShadows = true
                     )
                 )
             )
@@ -415,6 +523,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     id = UUID.randomUUID().toString(),
                     name = generateUniqueName(scene, "DirectionalLight"),
                     type = NodeType.LIGHT,
+                    parentId = validParentId,
                     transform = Transform(
                         position = Vec3(4f, 6f, 4f),
                         rotationDeg = Vec3(-45f, 35f, 0f)
@@ -422,13 +531,94 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     light = LightData(
                         kind = LightKind.DIRECTIONAL,
                         color = floatArrayOf(1.0f, 0.98f, 0.94f),
-                        intensity = 1.6f
+                        intensity = 1.6f,
+                        range = 50.0f,
+                        castShadows = true
                     )
                 )
             )
+            "spotlight" -> listOf(
+                SceneNode(
+                    id = UUID.randomUUID().toString(),
+                    name = generateUniqueName(scene, "SpotLight"),
+                    type = NodeType.LIGHT,
+                    parentId = validParentId,
+                    transform = Transform(
+                        position = Vec3(0f, 4.0f, 3.0f),
+                        rotationDeg = Vec3(-50f, 0f, 0f)
+                    ),
+                    light = LightData(
+                        kind = LightKind.SPOT,
+                        color = floatArrayOf(1.0f, 0.95f, 0.88f),
+                        intensity = 3.0f,
+                        range = 22.0f,
+                        spotInnerAngleDeg = 20.0f,
+                        spotOuterAngleDeg = 40.0f,
+                        castShadows = true
+                    )
+                )
+            )
+            "arealight" -> listOf(
+                SceneNode(
+                    id = UUID.randomUUID().toString(),
+                    name = generateUniqueName(scene, "AreaLight"),
+                    type = NodeType.LIGHT,
+                    parentId = validParentId,
+                    transform = Transform(
+                        position = Vec3(0f, 3.5f, 2.0f),
+                        rotationDeg = Vec3(-35f, 0f, 0f)
+                    ),
+                    light = LightData(
+                        kind = LightKind.AREA,
+                        color = floatArrayOf(0.95f, 0.98f, 1.0f),
+                        intensity = 2.4f,
+                        range = 16.0f,
+                        castShadows = true
+                    )
+                )
+            )
+            "hemispherelight" -> listOf(
+                SceneNode(
+                    id = UUID.randomUUID().toString(),
+                    name = generateUniqueName(scene, "HemisphereLight"),
+                    type = NodeType.LIGHT,
+                    parentId = validParentId,
+                    transform = Transform(position = Vec3(0f, 6.0f, 0f)),
+                    light = LightData(
+                        kind = LightKind.HEMISPHERE,
+                        color = floatArrayOf(0.75f, 0.86f, 1.0f),
+                        intensity = 1.2f,
+                        range = 50.0f,
+                        castShadows = false
+                    )
+                )
+            )
+            "camera" -> listOf(
+                SceneNode(
+                    id = UUID.randomUUID().toString(),
+                    name = generateUniqueName(scene, "Camera"),
+                    type = NodeType.CAMERA,
+                    parentId = validParentId,
+                    transform = Transform(
+                        position = Vec3(0f, 2.0f, 5.0f),
+                        rotationDeg = Vec3(-15f, 0f, 0f)
+                    )
+                )
+            )
+            "emptygroup", "empty" -> listOf(
+                SceneNode(
+                    id = UUID.randomUUID().toString(),
+                    name = generateUniqueName(scene, "EmptyGroup"),
+                    type = NodeType.EMPTY,
+                    parentId = validParentId,
+                    transform = Transform()
+                )
+            )
             "bone" -> {
+                val explicitParent = validParentId?.let { scene.findNode(it) }
                 val selectedNode = state.selectedNodeId?.let { scene.findNode(it) }
-                val parentBone = selectedNode?.takeIf { it.type == NodeType.BONE }
+                val parentBone = (explicitParent ?: selectedNode)?.takeIf { it.type == NodeType.BONE }
+                val resolvedParentId = validParentId ?: parentBone?.id
                 val startPos = if (parentBone != null) {
                     val parentLen = parentBone.bone?.length?.coerceAtLeast(0.1f) ?: 0.5f
                     Vec3(0f, parentLen, 0f)
@@ -441,7 +631,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         id = UUID.randomUUID().toString(),
                         name = generateUniqueName(scene, "Bone"),
                         type = NodeType.BONE,
-                        parentId = parentBone?.id,
+                        parentId = resolvedParentId,
                         transform = Transform(position = startPos),
                         bone = BoneData(
                             length = boneLength,
@@ -454,14 +644,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             "r6rig" -> {
                 val rigName = generateUniqueName(scene, "R6Rig")
-                PrimitiveGenerator.createR6RigNodes(rigName)
+                PrimitiveGenerator.createR6RigNodes(rigName).map { node ->
+                    if (node.parentId == null && validParentId != null) node.copy(parentId = validParentId) else node
+                }
             }
             "r15rig" -> {
                 val rigName = generateUniqueName(scene, "R15Rig")
-                PrimitiveGenerator.createR15RigNodes(rigName)
+                PrimitiveGenerator.createR15RigNodes(rigName).map { node ->
+                    if (node.parentId == null && validParentId != null) node.copy(parentId = validParentId) else node
+                }
             }
             else -> {
-                setStatus("Unknown object type: $kind")
+                setStatus("Unknown object type: $typeId")
                 return
             }
         }
@@ -544,16 +738,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val current = target.transform
         val nextTransform = when (state.gizmoTool) {
             GizmoTool.MOVE -> {
-                val offset = axisVector(axis) * delta
+                val step = delta.coerceIn(-0.4f, 0.4f)
+                val offset = axisVector(axis) * step
                 current.copy(position = current.position + offset)
             }
             GizmoTool.ROTATE -> {
-                val angleDelta = delta * GIZMO_ROTATION_DEG_PER_UNIT
+                val angleDelta = delta.coerceIn(-12f, 12f)
                 val rotOffset = axisVector(axis) * angleDelta
                 current.copy(rotationDeg = current.rotationDeg + rotOffset)
             }
             GizmoTool.SCALE -> {
-                val factor = (1f + delta).coerceIn(0.05f, 10f)
+                val factor = (1f + delta * 0.25f).coerceIn(0.85f, 1.15f)
                 val nextScale = when (axis) {
                     0 -> Vec3(current.scale.x * factor, current.scale.y, current.scale.z)
                     1 -> Vec3(current.scale.x, current.scale.y * factor, current.scale.z)
@@ -605,6 +800,198 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateSelectedMaterial(material: MaterialData) {
         updateMaterial { material.deepCopy() }
+    }
+
+    // -------------------------------------------------------------------------
+    // Lighting, Post-Processing & Environment Presets
+    // -------------------------------------------------------------------------
+
+    fun updateSelectedLight(transform: (LightData) -> LightData) {
+        val state = _uiState.value
+        val selectedId = state.selectedNodeId ?: return
+        val target = state.scene.findNode(selectedId) ?: return
+        if (target.type != NodeType.LIGHT) return
+        if (target.locked) {
+            setStatus("\"${target.name}\" is locked")
+            return
+        }
+
+        val baseLight = target.light?.deepCopy() ?: LightData()
+        val updatedLight = transform(baseLight)
+        mutateScene(undoLabel = "Edit Light ${target.name}") { scene ->
+            val updatedNodes = scene.nodes.map { node ->
+                if (node.id == selectedId) node.copy(light = updatedLight) else node
+            }
+            scene.copy(nodes = updatedNodes)
+        }
+    }
+
+    fun updatePostProcess(transform: (PostProcessSettings) -> PostProcessSettings) {
+        mutateScene(undoLabel = "Edit Post-FX") { scene ->
+            val updated = transform(scene.postProcess.deepCopy())
+            scene.copy(postProcess = updated)
+        }
+    }
+
+    fun applyEnvironmentPreset(preset: EnvironmentPreset) {
+        val (ambient, background, postProcess, label) = when (preset) {
+            EnvironmentPreset.STUDIO_NEUTRAL -> EnvironmentConfig(
+                ambientColor = floatArrayOf(0.18f, 0.20f, 0.24f),
+                backgroundColor = floatArrayOf(0.11f, 0.12f, 0.15f),
+                postProcess = PostProcessSettings(
+                    enabled = true,
+                    toneMapping = ToneMappingMode.ACES_FILMIC,
+                    exposure = 1.05f,
+                    contrast = 1.02f,
+                    saturation = 1.04f,
+                    temperature = 0.0f,
+                    bloomEnabled = true,
+                    bloomStrength = 0.22f,
+                    bloomThreshold = true,
+                    ssaoEnabled = true,
+                    ssaoRadius = 0.35f,
+                    ssaoIntensity = 1.0f,
+                    vignetteEnabled = true,
+                    vignetteStrength = 0.20f,
+                    fogEnabled = false,
+                    fogDensity = 0.04f,
+                    fogDistance = 8.0f,
+                    fogColor = floatArrayOf(0.11f, 0.13f, 0.17f),
+                    fxaaEnabled = true,
+                    ditheringEnabled = true,
+                    ambientIntensity = 1.0f,
+                    environmentPreset = EnvironmentPreset.STUDIO_NEUTRAL
+                ),
+                label = "Studio Neutral"
+            )
+            EnvironmentPreset.SUNSET_WARM -> EnvironmentConfig(
+                ambientColor = floatArrayOf(0.28f, 0.19f, 0.15f),
+                backgroundColor = floatArrayOf(0.18f, 0.10f, 0.09f),
+                postProcess = PostProcessSettings(
+                    enabled = true,
+                    toneMapping = ToneMappingMode.ACES_FILMIC,
+                    exposure = 1.12f,
+                    contrast = 1.08f,
+                    saturation = 1.18f,
+                    temperature = 0.35f,
+                    bloomEnabled = true,
+                    bloomStrength = 0.34f,
+                    bloomThreshold = true,
+                    ssaoEnabled = true,
+                    ssaoRadius = 0.35f,
+                    ssaoIntensity = 0.95f,
+                    vignetteEnabled = true,
+                    vignetteStrength = 0.28f,
+                    fogEnabled = true,
+                    fogDensity = 0.035f,
+                    fogDistance = 9.0f,
+                    fogColor = floatArrayOf(0.32f, 0.18f, 0.13f),
+                    fxaaEnabled = true,
+                    ditheringEnabled = true,
+                    ambientIntensity = 1.05f,
+                    environmentPreset = EnvironmentPreset.SUNSET_WARM
+                ),
+                label = "Sunset Warm"
+            )
+            EnvironmentPreset.CYBERPUNK_NEON -> EnvironmentConfig(
+                ambientColor = floatArrayOf(0.12f, 0.16f, 0.28f),
+                backgroundColor = floatArrayOf(0.05f, 0.04f, 0.11f),
+                postProcess = PostProcessSettings(
+                    enabled = true,
+                    toneMapping = ToneMappingMode.AGX,
+                    exposure = 1.15f,
+                    contrast = 1.18f,
+                    saturation = 1.32f,
+                    temperature = -0.18f,
+                    bloomEnabled = true,
+                    bloomStrength = 0.48f,
+                    bloomThreshold = true,
+                    ssaoEnabled = true,
+                    ssaoRadius = 0.40f,
+                    ssaoIntensity = 1.15f,
+                    vignetteEnabled = true,
+                    vignetteStrength = 0.35f,
+                    fogEnabled = true,
+                    fogDensity = 0.045f,
+                    fogDistance = 7.0f,
+                    fogColor = floatArrayOf(0.12f, 0.07f, 0.22f),
+                    fxaaEnabled = true,
+                    ditheringEnabled = true,
+                    ambientIntensity = 0.95f,
+                    environmentPreset = EnvironmentPreset.CYBERPUNK_NEON
+                ),
+                label = "Cyberpunk Neon"
+            )
+            EnvironmentPreset.NIGHT_MOON -> EnvironmentConfig(
+                ambientColor = floatArrayOf(0.08f, 0.11f, 0.19f),
+                backgroundColor = floatArrayOf(0.03f, 0.05f, 0.09f),
+                postProcess = PostProcessSettings(
+                    enabled = true,
+                    toneMapping = ToneMappingMode.FILMIC,
+                    exposure = 0.92f,
+                    contrast = 1.10f,
+                    saturation = 0.90f,
+                    temperature = -0.30f,
+                    bloomEnabled = true,
+                    bloomStrength = 0.26f,
+                    bloomThreshold = true,
+                    ssaoEnabled = true,
+                    ssaoRadius = 0.42f,
+                    ssaoIntensity = 1.20f,
+                    vignetteEnabled = true,
+                    vignetteStrength = 0.38f,
+                    fogEnabled = true,
+                    fogDensity = 0.05f,
+                    fogDistance = 6.5f,
+                    fogColor = floatArrayOf(0.06f, 0.09f, 0.16f),
+                    fxaaEnabled = true,
+                    ditheringEnabled = true,
+                    ambientIntensity = 0.72f,
+                    environmentPreset = EnvironmentPreset.NIGHT_MOON
+                ),
+                label = "Night Moon"
+            )
+            EnvironmentPreset.OVERCAST_SOFT -> EnvironmentConfig(
+                ambientColor = floatArrayOf(0.24f, 0.26f, 0.29f),
+                backgroundColor = floatArrayOf(0.19f, 0.21f, 0.24f),
+                postProcess = PostProcessSettings(
+                    enabled = true,
+                    toneMapping = ToneMappingMode.AGX,
+                    exposure = 1.00f,
+                    contrast = 0.95f,
+                    saturation = 0.92f,
+                    temperature = -0.05f,
+                    bloomEnabled = false,
+                    bloomStrength = 0.12f,
+                    bloomThreshold = true,
+                    ssaoEnabled = true,
+                    ssaoRadius = 0.45f,
+                    ssaoIntensity = 0.85f,
+                    vignetteEnabled = true,
+                    vignetteStrength = 0.14f,
+                    fogEnabled = true,
+                    fogDensity = 0.03f,
+                    fogDistance = 10.0f,
+                    fogColor = floatArrayOf(0.24f, 0.26f, 0.29f),
+                    fxaaEnabled = true,
+                    ditheringEnabled = true,
+                    ambientIntensity = 1.18f,
+                    environmentPreset = EnvironmentPreset.OVERCAST_SOFT
+                ),
+                label = "Overcast Soft"
+            )
+        }
+
+        mutateScene(
+            undoLabel = "Apply $label Preset",
+            status = "Applied $label environment"
+        ) { scene ->
+            scene.copy(
+                ambientColor = ambient.copyOf(),
+                backgroundColor = background.copyOf(),
+                postProcess = postProcess.deepCopy()
+            )
+        }
     }
 
     fun toggleWireframeOverlay() {
@@ -815,6 +1202,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun setRenderFps(fps: Int) {
+        val clamped = fps.coerceIn(0, 240)
+        if (abs(_uiState.value.renderFps - clamped) >= 1) {
+            _uiState.update { it.copy(renderFps = clamped) }
+        }
+    }
+
+    fun applySettings(settings: StudioSettings) {
+        _uiState.update { state ->
+            state.copy(
+                gizmoSensitivity = settings.gizmoSensitivity.coerceIn(0.2f, 3.0f),
+                snapToGrid = settings.snapToGrid,
+                gridStep = settings.gridStep.coerceIn(0.05f, 10.0f),
+                angleSnapDeg = settings.angleSnapDeg.coerceIn(1.0f, 90.0f)
+            )
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1106,6 +1511,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 scene = nextScene,
                 selectedNodeId = if (updateSelection) newSelectedId else state.selectedNodeId,
+                postProcessSelected = if (updateSelection) false else state.postProcessSelected,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
                 statusMessage = status ?: state.statusMessage,
@@ -1213,11 +1619,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         scene: StudioScene,
         baseName: String,
         mesh: MeshData,
-        material: MaterialData = MaterialData(name = "${baseName}_Mat")
+        material: MaterialData = MaterialData(name = "${baseName}_Mat"),
+        parentId: String? = null
     ): SceneNode = SceneNode(
         id = UUID.randomUUID().toString(),
         name = generateUniqueName(scene, baseName),
         type = NodeType.MESH,
+        parentId = parentId,
         transform = Transform(position = Vec3(0f, 0.5f, 0f)),
         mesh = mesh,
         material = material
@@ -1279,10 +1687,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun timestampSuffix(): String =
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
+    private data class EnvironmentConfig(
+        val ambientColor: FloatArray,
+        val backgroundColor: FloatArray,
+        val postProcess: PostProcessSettings,
+        val label: String
+    )
+
     companion object {
         private const val DEFAULT_FPS = 60
         private const val DEFAULT_DURATION_SEC = 4.0f
-        private const val GIZMO_ROTATION_DEG_PER_UNIT = 45f
         private const val MIN_SCALE = 0.01f
         private const val MAX_SCALE = 1000f
     }

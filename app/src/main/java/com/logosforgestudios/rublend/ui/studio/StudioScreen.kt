@@ -8,12 +8,8 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -57,6 +53,7 @@ import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
@@ -91,17 +88,25 @@ import com.logosforgestudios.rublend.engine.render.ViewportView
 import com.logosforgestudios.rublend.engine.scene.GizmoTool
 import com.logosforgestudios.rublend.engine.scene.InteractionMode
 import com.logosforgestudios.rublend.engine.scene.ShadingMode
+import com.logosforgestudios.rublend.engine.scene.StudioSettings
 import kotlinx.coroutines.delay
 
 @Composable
 fun StudioScreen(
     viewModel: StudioViewModel,
+    settings: StudioSettings = StudioSettings(),
+    onSettingsChanged: (StudioSettings) -> Unit = {},
     onBackToHub: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
     val renderer = remember { ViewportRenderer() }
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings) {
+        viewModel.applySettings(settings)
+    }
 
     // Auto-dismiss status toast after a short delay
     LaunchedEffect(state.statusMessage) {
@@ -170,6 +175,7 @@ fun StudioScreen(
                 onOpenAddDialog = { showAddDialog = true },
                 onOpenExportDialog = { showExportDialog = true },
                 onSave = { viewModel.saveProject() },
+                onOpenSettings = { showSettingsDialog = true },
                 onToggleTimeline = { viewModel.toggleTimeline() },
                 onToggleInspector = { viewModel.toggleInspector() }
             )
@@ -192,8 +198,8 @@ fun StudioScreen(
                 )
 
                 // Fixed-size 3D Viewport Host with GPU-composited sliding overlays
-                // Keeping ViewportView at a constant size prevents GLSurfaceView EGL surface
-                // reallocation on every animation frame, delivering butter-smooth 60-120fps motion.
+                // Keeping ViewportView at a constant size prevents surface reallocation
+                // on every animation frame, delivering butter-smooth 60-120fps motion.
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -208,7 +214,9 @@ fun StudioScreen(
                         gizmoTool = state.gizmoTool,
                         showGrid = state.showGrid,
                         renderer = renderer,
+                        settings = settings,
                         modifier = Modifier.fillMaxSize(),
+                        onFpsUpdate = { viewModel.setRenderFps(it) },
                         onSelectNode = { viewModel.selectNode(it) },
                         onGizmoDrag = { axis, delta, _ -> viewModel.applyGizmoDelta(axis, delta) },
                         onGizmoDragEnd = { viewModel.commitGizmoDrag() },
@@ -224,11 +232,13 @@ fun StudioScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ViewportStatsChip(
-                            fps = state.fps,
-                            vertexCount = sceneStats.first,
-                            triangleCount = sceneStats.second
-                        )
+                        if (settings.showStatsOverlay) {
+                            ViewportStatsChip(
+                                fps = state.renderFps,
+                                vertexCount = sceneStats.first,
+                                triangleCount = sceneStats.second
+                            )
+                        }
 
                         AnimatedContent(
                             targetState = state.interactionMode,
@@ -243,7 +253,7 @@ fun StudioScreen(
                     }
 
                     // Top-Center Floating Status Toast Pill
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = !state.statusMessage.isNullOrBlank(),
                         enter = fadeIn(tween(160)) + slideInVertically { -it },
                         exit = fadeOut(tween(180)) + slideOutVertically { -it },
@@ -260,7 +270,7 @@ fun StudioScreen(
                         animationSpec = tween(180, easing = FastOutSlowInEasing),
                         label = "editBarBottomPad"
                     )
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = isEditMode,
                         enter = fadeIn(tween(180)) + slideInVertically(
                             animationSpec = spring(
@@ -281,7 +291,7 @@ fun StudioScreen(
                     }
 
                     // Bottom Sliding Timeline Drawer (GPU-composited translationY + alpha)
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = state.timelineExpanded,
                         enter = slideInVertically(
                             initialOffsetY = { it },
@@ -319,7 +329,7 @@ fun StudioScreen(
                     }
 
                     // Right Sliding Inspector Drawer (GPU-composited translationX + alpha)
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = state.inspectorExpanded,
                         enter = slideInHorizontally(
                             initialOffsetX = { it },
@@ -364,7 +374,18 @@ fun StudioScreen(
     if (showAddDialog) {
         AddObjectDialog(
             onDismiss = { showAddDialog = false },
-            onAdd = { typeId -> viewModel.addPrimitive(typeId) }
+            onAdd = { typeId -> viewModel.addPrimitive(typeId) },
+            onAddCustomPart = { name, shape, width, height, depth, segments, wallThickness ->
+                viewModel.addCustomPart(
+                    name = name,
+                    shape = shape,
+                    width = width,
+                    height = height,
+                    depth = depth,
+                    segments = segments,
+                    wallThickness = wallThickness
+                )
+            }
         )
     }
 
@@ -377,6 +398,14 @@ fun StudioScreen(
                     viewModel.saveRenderedBitmap(bitmap)
                 }
             }
+        )
+    }
+
+    if (showSettingsDialog) {
+        SettingsDialog(
+            settings = settings,
+            onSettingsChanged = onSettingsChanged,
+            onDismiss = { showSettingsDialog = false }
         )
     }
 }
@@ -396,6 +425,7 @@ private fun StudioTopBar(
     onOpenAddDialog: () -> Unit,
     onOpenExportDialog: () -> Unit,
     onSave: () -> Unit,
+    onOpenSettings: () -> Unit,
     onToggleTimeline: () -> Unit,
     onToggleInspector: () -> Unit
 ) {
@@ -576,6 +606,22 @@ private fun StudioTopBar(
                         .padding(horizontal = 2.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
+
+                // Studio Settings
+                IconButton(
+                    onClick = onOpenSettings,
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Studio Settings",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
 
                 // Timeline Toggle
                 TopBarToggleIcon(

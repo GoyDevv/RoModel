@@ -16,18 +16,20 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -96,6 +99,7 @@ import com.logosforgestudios.rublend.engine.scene.ProjectMetadata
 import com.logosforgestudios.rublend.engine.scene.StudioSettings
 import com.logosforgestudios.rublend.engine.scene.ThemePreset
 import com.logosforgestudios.rublend.engine.scene.UnitSystem
+import com.logosforgestudios.rublend.ui.studio.SettingsDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -166,6 +170,7 @@ fun ProjectHubScreen(
 
     var createDialogTemplate by remember { mutableStateOf<String?>(null) }
     var pendingDeleteProject by remember { mutableStateOf<ProjectMetadata?>(null) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(refreshTrigger) {
         projects = withContext(Dispatchers.IO) {
@@ -232,7 +237,8 @@ fun ProjectHubScreen(
                         UnitSystem.METERS
                     }
                     onSettingsChanged(settings.copy(unitSystem = nextUnit))
-                }
+                },
+                onOpenSettings = { showSettingsDialog = true }
             )
 
             VerticalDivider(
@@ -246,6 +252,7 @@ fun ProjectHubScreen(
                     .fillMaxHeight()
                     .padding(horizontal = 22.dp, vertical = 14.dp)
             ) {
+                // Only HubTopHeader remains fixed/sticky at the top of the right pane
                 HubTopHeader(
                     activeFilter = activeFilter,
                     visibleCount = filteredProjects.size,
@@ -253,69 +260,81 @@ fun ProjectHubScreen(
                     onSearchQueryChange = { searchQuery = it }
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    text = "Quick-Start Templates",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
                 Spacer(modifier = Modifier.height(10.dp))
 
-                TemplateCarousel(
-                    templates = HUB_TEMPLATES,
-                    onTemplateClick = { spec ->
-                        createDialogTemplate = spec.id
-                    }
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                // Unified scrollable canvas for Quick-Start Templates + Saved Projects / Empty State
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 244.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp)
                 ) {
-                    Text(
-                        text = if (activeFilter == HubFilter.ALL) "Saved Projects (.rublend)" else "Recently Edited (.rublend)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${filteredProjects.size} shown",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                if (filteredProjects.isEmpty()) {
-                    HubEmptyState(
-                        hasAnyProjects = projects.isNotEmpty(),
-                        searchQuery = searchQuery,
-                        onClearSearch = {
-                            searchQuery = ""
-                            activeFilter = HubFilter.ALL
-                        },
-                        onCreateProject = { createDialogTemplate = "Studio Turntable" },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 244.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp)
+                    item(
+                        key = "quick_start_templates_section",
+                        span = { GridItemSpan(maxLineSpan) }
                     ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Quick-Start Templates",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            TemplateCarousel(
+                                templates = HUB_TEMPLATES,
+                                onTemplateClick = { spec ->
+                                    createDialogTemplate = spec.id
+                                }
+                            )
+                        }
+                    }
+
+                    item(
+                        key = "saved_projects_header",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (activeFilter == HubFilter.ALL) "Saved Projects (.rublend)" else "Recently Edited (.rublend)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${filteredProjects.size} shown",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (filteredProjects.isEmpty()) {
+                        item(
+                            key = "hub_empty_state",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            HubEmptyState(
+                                hasAnyProjects = projects.isNotEmpty(),
+                                searchQuery = searchQuery,
+                                onClearSearch = {
+                                    searchQuery = ""
+                                    activeFilter = HubFilter.ALL
+                                },
+                                onCreateProject = { createDialogTemplate = "Studio Turntable" },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 240.dp)
+                            )
+                        }
+                    } else {
                         items(
                             items = filteredProjects,
                             key = { it.id }
@@ -435,6 +454,14 @@ fun ProjectHubScreen(
             }
         )
     }
+
+    if (showSettingsDialog) {
+        SettingsDialog(
+            settings = settings,
+            onSettingsChanged = onSettingsChanged,
+            onDismiss = { showSettingsDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -446,7 +473,8 @@ private fun StudioBrandSidebar(
     onFilterSelected: (HubFilter) -> Unit,
     onNewProjectClick: () -> Unit,
     onCycleTheme: () -> Unit,
-    onToggleUnitSystem: () -> Unit
+    onToggleUnitSystem: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -460,7 +488,7 @@ private fun StudioBrandSidebar(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            // Studio Brand Header
+            // Studio Brand Header with compact Settings button
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -494,6 +522,24 @@ private fun StudioBrandSidebar(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenSettings)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -693,6 +739,40 @@ private fun StudioBrandSidebar(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Compact Settings Button
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenSettings)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Studio Settings",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Studio Settings",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -1077,7 +1157,7 @@ private fun HubEmptyState(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally

@@ -10,13 +10,16 @@ import com.logosforgestudios.rublend.engine.math.Quat
 import com.logosforgestudios.rublend.engine.math.Ray
 import com.logosforgestudios.rublend.engine.math.Vec3
 import com.logosforgestudios.rublend.engine.math.Vec4
+import com.logosforgestudios.rublend.engine.scene.EnvironmentPreset
 import com.logosforgestudios.rublend.engine.scene.GizmoTool
 import com.logosforgestudios.rublend.engine.scene.InteractionMode
+import com.logosforgestudios.rublend.engine.scene.LightKind
 import com.logosforgestudios.rublend.engine.scene.MeshData
 import com.logosforgestudios.rublend.engine.scene.NodeType
 import com.logosforgestudios.rublend.engine.scene.SceneNode
 import com.logosforgestudios.rublend.engine.scene.ShadingMode
 import com.logosforgestudios.rublend.engine.scene.StudioScene
+import com.logosforgestudios.rublend.engine.scene.ToneMappingMode
 import com.logosforgestudios.rublend.nativebridge.NativeMeshEngine
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -138,22 +141,28 @@ class OrbitCamera(
 
 /**
  * OpenGL ES 3.0 3D Viewport Renderer for RuBlend Studio.
- * Renders infinite studio floor grid, PBR/Solid/Wireframe/Matcap/X-Ray meshes,
- * selection highlight, Edit Mode vertex overlays, Bone pyramids, interactive
- * 3D Transform Gizmos, raycast picking, and offscreen PNG framebuffer capture.
+ * Renders infinite studio floor grid, multi-light Cook-Torrance PBR/Solid/Wireframe/Matcap/X-Ray
+ * meshes with live post-processing, crisp inverted-hull blue selection outline, Edit Mode vertex
+ * overlays, Bone pyramids, interactive 3D Transform Gizmos, raycast picking, and offscreen PNG
+ * framebuffer capture.
  */
 class ViewportRenderer(
     val onGpuInfoReady: (renderer: String, version: String) -> Unit = { _, _ -> },
-    val onFpsUpdate: (Int) -> Unit = {}
+    onFpsUpdate: ((Int) -> Unit)? = null
 ) : GLSurfaceView.Renderer {
 
     companion object {
         private const val TAG = "RuBlendViewport"
         private const val FLOAT_BYTES = 4
         private const val INT_BYTES = 4
+        private const val MAX_LIGHTS = 8
+        private const val FPS_REPORT_INTERVAL_NS = 400_000_000L
     }
 
     val camera = OrbitCamera()
+
+    @Volatile
+    var onFpsUpdate: ((Int) -> Unit)? = onFpsUpdate
 
     // Thread-safe state shared between UI/Compose thread and GL render thread
     private val sceneRef = AtomicReference<StudioScene?>(null)
@@ -178,6 +187,18 @@ class ViewportRenderer(
     var activeGizmoAxis: Int = -1
 
     @Volatile
+    var outlineColorHex: Long = 0xFF4DA3FFL
+
+    @Volatile
+    var outlineThickness: Float = 1.0f
+
+    @Volatile
+    var gizmoSensitivity: Float = 1.0f
+
+    @Volatile
+    var orbitSensitivity: Float = 1.0f
+
+    @Volatile
     var viewportWidth: Int = 1
         private set
 
@@ -187,6 +208,7 @@ class ViewportRenderer(
 
     // Shader programs
     private var pbrProgram: Int = 0
+    private var outlineProgram: Int = 0
     private var gridProgram: Int = 0
     private var gizmoProgram: Int = 0
 
@@ -205,12 +227,43 @@ class ViewportRenderer(
     private var pbrUShadingMode = -1
     private var pbrUSelected = -1
     private var pbrUHasTexture = -1
-    private var pbrULightDir1 = -1
-    private var pbrULightColor1 = -1
-    private var pbrULightDir2 = -1
-    private var pbrULightColor2 = -1
-    private var pbrULightDir3 = -1
-    private var pbrULightColor3 = -1
+    private var pbrUOutlineColor = -1
+
+    // Multi-light uniforms
+    private var pbrULightCount = -1
+    private val pbrULightType = IntArray(MAX_LIGHTS) { -1 }
+    private val pbrULightPos = IntArray(MAX_LIGHTS) { -1 }
+    private val pbrULightDir = IntArray(MAX_LIGHTS) { -1 }
+    private val pbrULightColor = IntArray(MAX_LIGHTS) { -1 }
+    private val pbrULightRange = IntArray(MAX_LIGHTS) { -1 }
+    private val pbrULightSpotCos = IntArray(MAX_LIGHTS) { -1 }
+
+    // Post-process & environment uniforms
+    private var pbrUPostEnabled = -1
+    private var pbrUToneMapping = -1
+    private var pbrUExposure = -1
+    private var pbrUContrast = -1
+    private var pbrUSaturation = -1
+    private var pbrUTemperature = -1
+    private var pbrUVignetteEnabled = -1
+    private var pbrUVignetteStrength = -1
+    private var pbrUFogEnabled = -1
+    private var pbrUFogDensity = -1
+    private var pbrUFogDistance = -1
+    private var pbrUFogColor = -1
+    private var pbrUAmbientIntensity = -1
+    private var pbrUEnvSkyColor = -1
+    private var pbrUEnvGroundColor = -1
+    private var pbrUViewportSize = -1
+
+    // Cached Outline uniform locations
+    private var outlineUModel = -1
+    private var outlineUView = -1
+    private var outlineUProj = -1
+    private var outlineUNormalMatrix = -1
+    private var outlineUCameraPos = -1
+    private var outlineUThickness = -1
+    private var outlineUColor = -1
 
     // Cached Grid uniform locations
     private var gridUView = -1
@@ -262,7 +315,7 @@ class ViewportRenderer(
 
     private val meshCache = HashMap<String, GpuMeshBuffers>()
 
-    // FPS tracking
+    // FPS tracking (unlocked, reports every ~400ms)
     private var frameCount = 0
     private var lastFpsTimestampNs = 0L
 
@@ -272,6 +325,19 @@ class ViewportRenderer(
     fun updateScene(scene: StudioScene) {
         sceneRef.set(scene)
     }
+
+    /**
+     * Updates viewport pixel dimensions (also used by Filament host to keep picking in sync).
+     */
+    fun updateViewportSize(width: Int, height: Int) {
+        viewportWidth = max(width, 1)
+        viewportHeight = max(height, 1)
+    }
+
+    /**
+     * Returns the latest published [StudioScene] snapshot.
+     */
+    fun getCurrentScene(): StudioScene? = sceneRef.get()
 
     /**
      * Requests a clean upright PNG-ready [Bitmap] capture of the viewport on the next GL frame.
@@ -290,6 +356,7 @@ class ViewportRenderer(
         meshCache.clear()
 
         pbrProgram = GlShaders.compileProgram(GlShaders.PBR_VERT, GlShaders.PBR_FRAG)
+        outlineProgram = GlShaders.compileProgram(GlShaders.OUTLINE_VERT, GlShaders.OUTLINE_FRAG)
         gridProgram = GlShaders.compileProgram(GlShaders.GRID_VERT, GlShaders.GRID_FRAG)
         gizmoProgram = GlShaders.compileProgram(GlShaders.GIZMO_VERT, GlShaders.GIZMO_FRAG)
 
@@ -307,8 +374,7 @@ class ViewportRenderer(
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        viewportWidth = max(width, 1)
-        viewportHeight = max(height, 1)
+        updateViewportSize(width, height)
         GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
     }
 
@@ -372,26 +438,7 @@ class ViewportRenderer(
         val modeInt = shadingModeToInt(shadingMode)
         val isWireframe = (shadingMode == ShadingMode.WIREFRAME)
         val isXray = (shadingMode == ShadingMode.XRAY)
-
-        // Extract primary scene light if present, otherwise use balanced 3-point studio rig
-        val sceneLight = nodes.firstOrNull { it.visible && it.type == NodeType.LIGHT }
-        val keyDir = if (sceneLight != null) {
-            val pos = computeWorldPosition(sceneLight, scene)
-            if (pos.lengthSquared() > 1e-4f) pos.normalized() else Vec3(0.55f, 0.85f, 0.60f).normalized()
-        } else {
-            Vec3(0.55f, 0.85f, 0.60f).normalized()
-        }
-        val keyColor = sceneLight?.light?.let { ld ->
-            val r = ld.color.getOrElse(0) { 1.0f } * ld.intensity * 1.5f
-            val g = ld.color.getOrElse(1) { 0.98f } * ld.intensity * 1.5f
-            val b = ld.color.getOrElse(2) { 0.94f } * ld.intensity * 1.5f
-            Vec3(r, g, b)
-        } ?: Vec3(2.4f, 2.32f, 2.20f)
-
-        val fillDir = Vec3(-0.75f, 0.35f, 0.45f).normalized()
-        val fillColor = Vec3(0.75f, 0.88f, 1.15f)
-        val rimDir = Vec3(-0.20f, 0.45f, -0.85f).normalized()
-        val rimColor = Vec3(0.95f, 0.98f, 1.10f)
+        val outlineRgb = hexColorToRgb(outlineColorHex)
 
         GLES30.glUseProgram(pbrProgram)
         GLES30.glUniformMatrix4fv(pbrUView, 1, false, view.m, 0)
@@ -399,15 +446,18 @@ class ViewportRenderer(
         GLES30.glUniform3f(pbrUCameraPos, eye.x, eye.y, eye.z)
         GLES30.glUniform1i(pbrUShadingMode, modeInt)
         GLES30.glUniform1i(pbrUHasTexture, 0)
+        GLES30.glUniform3f(pbrUOutlineColor, outlineRgb[0], outlineRgb[1], outlineRgb[2])
 
-        GLES30.glUniform3f(pbrULightDir1, keyDir.x, keyDir.y, keyDir.z)
-        GLES30.glUniform3f(pbrULightColor1, keyColor.x, keyColor.y, keyColor.z)
-        GLES30.glUniform3f(pbrULightDir2, fillDir.x, fillDir.y, fillDir.z)
-        GLES30.glUniform3f(pbrULightColor2, fillColor.x, fillColor.y, fillColor.z)
-        GLES30.glUniform3f(pbrULightDir3, rimDir.x, rimDir.y, rimDir.z)
-        GLES30.glUniform3f(pbrULightColor3, rimColor.x, rimColor.y, rimColor.z)
+        uploadSceneLights(scene)
+        uploadPostProcessUniforms(scene)
 
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+
+        var selectedMeshNode: SceneNode? = null
+        var selectedMeshGpu: GpuMeshBuffers? = null
+        var selectedModel: Mat4? = null
+        var selectedNormalMat3: FloatArray? = null
 
         for (node in nodes) {
             if (!node.visible || node.type != NodeType.MESH) continue
@@ -442,13 +492,14 @@ class ViewportRenderer(
                 GLES30.glDepthMask(true)
             }
 
+            val isSelected = (node.id == selectedNodeId)
             GLES30.glUniform3f(pbrUBaseColor, bcR, bcG, bcB)
             GLES30.glUniform1f(pbrUMetallic, mat.metallic)
             GLES30.glUniform1f(pbrURoughness, mat.roughness)
             GLES30.glUniform3f(pbrUEmissionColor, emR, emG, emB)
             GLES30.glUniform1f(pbrUEmissionStrength, mat.emissiveStrength)
             GLES30.glUniform1f(pbrUAlpha, bcA.coerceIn(0f, 1f))
-            GLES30.glUniform1i(pbrUSelected, if (node.id == selectedNodeId) 1 else 0)
+            GLES30.glUniform1i(pbrUSelected, if (isSelected) 1 else 0)
 
             GLES30.glBindVertexArray(gpu.vao)
             if (isWireframe) {
@@ -459,6 +510,26 @@ class ViewportRenderer(
             } else {
                 GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpu.indexCount, GLES30.GL_UNSIGNED_INT, 0)
             }
+
+            if (isSelected && !isWireframe) {
+                selectedMeshNode = node
+                selectedMeshGpu = gpu
+                selectedModel = model
+                selectedNormalMat3 = normalMat3
+            }
+        }
+
+        // Inverted-hull silhouette selection outline pass ONLY for the selected mesh node
+        if (selectedMeshNode != null && selectedMeshGpu != null && selectedModel != null && selectedNormalMat3 != null && outlineProgram != 0) {
+            renderSelectionOutlinePass(
+                gpu = selectedMeshGpu,
+                model = selectedModel,
+                normalMat3 = selectedNormalMat3,
+                view = view,
+                proj = proj,
+                eye = eye,
+                outlineRgb = outlineRgb
+            )
         }
 
         GLES30.glBindVertexArray(0)
@@ -475,6 +546,198 @@ class ViewportRenderer(
             }
         }
     }
+
+    private fun renderSelectionOutlinePass(
+        gpu: GpuMeshBuffers,
+        model: Mat4,
+        normalMat3: FloatArray,
+        view: Mat4,
+        proj: Mat4,
+        eye: Vec3,
+        outlineRgb: FloatArray
+    ) {
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthFunc(GLES30.GL_LEQUAL)
+        GLES30.glDepthMask(true)
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glCullFace(GLES30.GL_FRONT)
+
+        GLES30.glUseProgram(outlineProgram)
+        GLES30.glUniformMatrix4fv(outlineUModel, 1, false, model.m, 0)
+        GLES30.glUniformMatrix4fv(outlineUView, 1, false, view.m, 0)
+        GLES30.glUniformMatrix4fv(outlineUProj, 1, false, proj.m, 0)
+        GLES30.glUniformMatrix3fv(outlineUNormalMatrix, 1, false, normalMat3, 0)
+        GLES30.glUniform3f(outlineUCameraPos, eye.x, eye.y, eye.z)
+        GLES30.glUniform1f(outlineUThickness, outlineThickness.coerceIn(0.35f, 3.0f))
+        GLES30.glUniform3f(outlineUColor, outlineRgb[0], outlineRgb[1], outlineRgb[2])
+
+        GLES30.glBindVertexArray(gpu.vao)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpu.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+        GLES30.glBindVertexArray(0)
+
+        GLES30.glCullFace(GLES30.GL_BACK)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+    }
+
+    private fun uploadSceneLights(scene: StudioScene) {
+        val visibleLights = scene.nodes.filter { it.visible && it.type == NodeType.LIGHT && it.light != null }
+        var count = 0
+
+        if (visibleLights.isEmpty()) {
+            // Balanced 3-point studio fallback lighting when no light nodes exist
+            uploadSingleLight(
+                idx = 0,
+                type = 0,
+                pos = Vec3(5f, 8f, 6f),
+                dir = Vec3(-0.55f, -0.85f, -0.60f).normalized(),
+                color = Vec3(2.4f, 2.32f, 2.20f),
+                range = 50f,
+                innerCos = 0.9f,
+                outerCos = 0.7f
+            )
+            uploadSingleLight(
+                idx = 1,
+                type = 0,
+                pos = Vec3(-6f, 3f, 4f),
+                dir = Vec3(0.75f, -0.35f, -0.45f).normalized(),
+                color = Vec3(0.75f, 0.88f, 1.15f),
+                range = 50f,
+                innerCos = 0.9f,
+                outerCos = 0.7f
+            )
+            uploadSingleLight(
+                idx = 2,
+                type = 0,
+                pos = Vec3(-2f, 4f, -7f),
+                dir = Vec3(0.20f, -0.45f, 0.85f).normalized(),
+                color = Vec3(0.95f, 0.98f, 1.10f),
+                range = 50f,
+                innerCos = 0.9f,
+                outerCos = 0.7f
+            )
+            count = 3
+        } else {
+            for (node in visibleLights) {
+                if (count >= MAX_LIGHTS) break
+                val ld = node.light ?: continue
+                val world = computeWorldMatrix(node, scene)
+                val worldPos = Vec3(world.m[12], world.m[13], world.m[14])
+
+                // Light shines along local -Z (or toward origin for directional if unrotated)
+                val rawForward = world.transformDir(Vec3(0f, 0f, -1f))
+                val lightDir = when {
+                    ld.kind == LightKind.DIRECTIONAL &&
+                        abs(node.transform.rotationDeg.x) < 0.01f &&
+                        abs(node.transform.rotationDeg.y) < 0.01f &&
+                        abs(node.transform.rotationDeg.z) < 0.01f &&
+                        worldPos.lengthSquared() > 1e-4f -> (Vec3.ZERO - worldPos).normalized()
+                    rawForward.lengthSquared() > 1e-5f -> rawForward.normalized()
+                    else -> Vec3(-0.45f, -0.80f, -0.40f).normalized()
+                }
+
+                val intensityScale = when (ld.kind) {
+                    LightKind.DIRECTIONAL -> ld.intensity * 1.45f
+                    LightKind.POINT -> ld.intensity * 1.6f
+                    LightKind.SPOT -> ld.intensity * 1.8f
+                    LightKind.AREA -> ld.intensity * 1.5f
+                    LightKind.HEMISPHERE -> ld.intensity * 0.85f
+                }
+                val r = ld.color.getOrElse(0) { 1f } * intensityScale
+                val g = ld.color.getOrElse(1) { 0.98f } * intensityScale
+                val b = ld.color.getOrElse(2) { 0.94f } * intensityScale
+
+                val typeInt = when (ld.kind) {
+                    LightKind.DIRECTIONAL -> 0
+                    LightKind.POINT -> 1
+                    LightKind.SPOT -> 2
+                    LightKind.AREA -> 3
+                    LightKind.HEMISPHERE -> 4
+                }
+                val innerAngle = ld.spotInnerAngleDeg.coerceIn(1f, 88f) * DEG_TO_RAD
+                val outerAngle = max(ld.spotOuterAngleDeg, ld.spotInnerAngleDeg + 1f).coerceIn(2f, 89.5f) * DEG_TO_RAD
+
+                uploadSingleLight(
+                    idx = count,
+                    type = typeInt,
+                    pos = worldPos,
+                    dir = lightDir,
+                    color = Vec3(r, g, b),
+                    range = ld.range.coerceAtLeast(0.5f),
+                    innerCos = cos(innerAngle),
+                    outerCos = cos(outerAngle)
+                )
+                count++
+            }
+        }
+
+        GLES30.glUniform1i(pbrULightCount, count)
+    }
+
+    private fun uploadSingleLight(
+        idx: Int,
+        type: Int,
+        pos: Vec3,
+        dir: Vec3,
+        color: Vec3,
+        range: Float,
+        innerCos: Float,
+        outerCos: Float
+    ) {
+        if (pbrULightType[idx] >= 0) GLES30.glUniform1i(pbrULightType[idx], type)
+        if (pbrULightPos[idx] >= 0) GLES30.glUniform3f(pbrULightPos[idx], pos.x, pos.y, pos.z)
+        if (pbrULightDir[idx] >= 0) GLES30.glUniform3f(pbrULightDir[idx], dir.x, dir.y, dir.z)
+        if (pbrULightColor[idx] >= 0) GLES30.glUniform3f(pbrULightColor[idx], color.x, color.y, color.z)
+        if (pbrULightRange[idx] >= 0) GLES30.glUniform1f(pbrULightRange[idx], range)
+        if (pbrULightSpotCos[idx] >= 0) GLES30.glUniform2f(pbrULightSpotCos[idx], innerCos, outerCos)
+    }
+
+    private fun uploadPostProcessUniforms(scene: StudioScene) {
+        val pp = scene.postProcess
+        val toneInt = when (pp.toneMapping) {
+            ToneMappingMode.ACES_FILMIC -> 0
+            ToneMappingMode.AGX -> 1
+            ToneMappingMode.FILMIC -> 2
+            ToneMappingMode.LINEAR -> 3
+        }
+        val (sky, ground) = environmentPresetColors(pp.environmentPreset)
+
+        GLES30.glUniform1i(pbrUPostEnabled, if (pp.enabled) 1 else 0)
+        GLES30.glUniform1i(pbrUToneMapping, toneInt)
+        GLES30.glUniform1f(pbrUExposure, pp.exposure)
+        GLES30.glUniform1f(pbrUContrast, pp.contrast)
+        GLES30.glUniform1f(pbrUSaturation, pp.saturation)
+        GLES30.glUniform1f(pbrUTemperature, pp.temperature)
+        GLES30.glUniform1i(pbrUVignetteEnabled, if (pp.vignetteEnabled) 1 else 0)
+        GLES30.glUniform1f(pbrUVignetteStrength, pp.vignetteStrength)
+        GLES30.glUniform1i(pbrUFogEnabled, if (pp.fogEnabled) 1 else 0)
+        GLES30.glUniform1f(pbrUFogDensity, pp.fogDensity)
+        GLES30.glUniform1f(pbrUFogDistance, pp.fogDistance)
+        GLES30.glUniform3f(
+            pbrUFogColor,
+            pp.fogColor.getOrElse(0) { 0.11f },
+            pp.fogColor.getOrElse(1) { 0.13f },
+            pp.fogColor.getOrElse(2) { 0.17f }
+        )
+        GLES30.glUniform1f(pbrUAmbientIntensity, pp.ambientIntensity)
+        GLES30.glUniform3f(pbrUEnvSkyColor, sky[0], sky[1], sky[2])
+        GLES30.glUniform3f(pbrUEnvGroundColor, ground[0], ground[1], ground[2])
+        GLES30.glUniform2f(pbrUViewportSize, viewportWidth.toFloat(), viewportHeight.toFloat())
+    }
+
+    private fun environmentPresetColors(preset: EnvironmentPreset): Pair<FloatArray, FloatArray> =
+        when (preset) {
+            EnvironmentPreset.STUDIO_NEUTRAL ->
+                floatArrayOf(0.46f, 0.50f, 0.58f) to floatArrayOf(0.15f, 0.15f, 0.17f)
+            EnvironmentPreset.SUNSET_WARM ->
+                floatArrayOf(0.76f, 0.44f, 0.28f) to floatArrayOf(0.22f, 0.13f, 0.10f)
+            EnvironmentPreset.CYBERPUNK_NEON ->
+                floatArrayOf(0.20f, 0.46f, 0.72f) to floatArrayOf(0.32f, 0.10f, 0.34f)
+            EnvironmentPreset.NIGHT_MOON ->
+                floatArrayOf(0.16f, 0.22f, 0.36f) to floatArrayOf(0.05f, 0.06f, 0.09f)
+            EnvironmentPreset.OVERCAST_SOFT ->
+                floatArrayOf(0.56f, 0.59f, 0.63f) to floatArrayOf(0.24f, 0.25f, 0.27f)
+        }
 
     private fun renderStudioGrid(view: Mat4, proj: Mat4, eye: Vec3) {
         if (gridProgram == 0 || gridVao == 0) return
@@ -507,12 +770,13 @@ class ViewportRenderer(
         if (gizmoProgram == 0) return
 
         val model = computeWorldMatrix(node, scene)
+        val outlineRgb = hexColorToRgb(outlineColorHex)
 
         GLES30.glUseProgram(gizmoProgram)
         GLES30.glUniformMatrix4fv(gizmoUModel, 1, false, model.m, 0)
         GLES30.glUniformMatrix4fv(gizmoUView, 1, false, view.m, 0)
         GLES30.glUniformMatrix4fv(gizmoUProj, 1, false, proj.m, 0)
-        GLES30.glUniform4f(gizmoUColor, 1.0f, 0.62f, 0.14f, 1.0f)
+        GLES30.glUniform4f(gizmoUColor, outlineRgb[0], outlineRgb[1], outlineRgb[2], 1.0f)
         GLES30.glUniform1f(gizmoUPointSize, 11.0f)
         GLES30.glUniform1i(gizmoUIsPoint, 1)
 
@@ -528,6 +792,7 @@ class ViewportRenderer(
         if (gizmoProgram == 0 || boneVao == 0) return
         val bones = scene.nodes.filter { it.visible && it.type == NodeType.BONE }
         if (bones.isEmpty()) return
+        val outlineRgb = hexColorToRgb(outlineColorHex)
 
         GLES30.glUseProgram(gizmoProgram)
         GLES30.glUniformMatrix4fv(gizmoUView, 1, false, view.m, 0)
@@ -546,7 +811,7 @@ class ViewportRenderer(
             val isSelected = bone.id == selectedNodeId
             GLES30.glUniformMatrix4fv(gizmoUModel, 1, false, model.m, 0)
             if (isSelected) {
-                GLES30.glUniform4f(gizmoUColor, 1.0f, 0.68f, 0.16f, 0.80f)
+                GLES30.glUniform4f(gizmoUColor, outlineRgb[0], outlineRgb[1], outlineRgb[2], 0.88f)
             } else {
                 GLES30.glUniform4f(gizmoUColor, 0.78f, 0.86f, 0.96f, 0.54f)
             }
@@ -776,8 +1041,8 @@ class ViewportRenderer(
     }
 
     /**
-     * Converts a 2D screen drag delta ([dx], [dy]) into a signed world-space scalar delta
-     * projected onto the specified gizmo axis (`0=X, 1=Y, 2=Z`).
+     * Converts a 2D screen drag delta ([dx], [dy]) into a calibrated, clamped signed
+     * world-space scalar delta projected onto the specified gizmo axis (`0=X, 1=Y, 2=Z`).
      */
     fun computeAxisDragDelta(axis: Int, dx: Float, dy: Float): Float {
         if (axis !in 0..2 || viewportWidth <= 0 || viewportHeight <= 0) return 0f
@@ -803,8 +1068,8 @@ class ViewportRenderer(
 
         val len = sqrt(lenSq)
         val projPixels = (dx * sx + dy * sy) / len
-        val worldPerPixel = camera.distance * 0.0022f
-        return projPixels * worldPerPixel
+        val worldPerPixel = camera.distance * 0.0011f * gizmoSensitivity
+        return (projPixels * worldPerPixel).coerceIn(-0.28f, 0.28f)
     }
 
     // -------------------------------------------------------------------------
@@ -1146,12 +1411,43 @@ class ViewportRenderer(
             pbrUShadingMode = GLES30.glGetUniformLocation(pbrProgram, "uShadingMode")
             pbrUSelected = GLES30.glGetUniformLocation(pbrProgram, "uSelected")
             pbrUHasTexture = GLES30.glGetUniformLocation(pbrProgram, "uHasTexture")
-            pbrULightDir1 = GLES30.glGetUniformLocation(pbrProgram, "uLightDir1")
-            pbrULightColor1 = GLES30.glGetUniformLocation(pbrProgram, "uLightColor1")
-            pbrULightDir2 = GLES30.glGetUniformLocation(pbrProgram, "uLightDir2")
-            pbrULightColor2 = GLES30.glGetUniformLocation(pbrProgram, "uLightColor2")
-            pbrULightDir3 = GLES30.glGetUniformLocation(pbrProgram, "uLightDir3")
-            pbrULightColor3 = GLES30.glGetUniformLocation(pbrProgram, "uLightColor3")
+            pbrUOutlineColor = GLES30.glGetUniformLocation(pbrProgram, "uOutlineColor")
+
+            pbrULightCount = GLES30.glGetUniformLocation(pbrProgram, "uLightCount")
+            for (i in 0 until MAX_LIGHTS) {
+                pbrULightType[i] = GLES30.glGetUniformLocation(pbrProgram, "uLightType[$i]")
+                pbrULightPos[i] = GLES30.glGetUniformLocation(pbrProgram, "uLightPos[$i]")
+                pbrULightDir[i] = GLES30.glGetUniformLocation(pbrProgram, "uLightDir[$i]")
+                pbrULightColor[i] = GLES30.glGetUniformLocation(pbrProgram, "uLightColor[$i]")
+                pbrULightRange[i] = GLES30.glGetUniformLocation(pbrProgram, "uLightRange[$i]")
+                pbrULightSpotCos[i] = GLES30.glGetUniformLocation(pbrProgram, "uLightSpotCos[$i]")
+            }
+
+            pbrUPostEnabled = GLES30.glGetUniformLocation(pbrProgram, "uPostEnabled")
+            pbrUToneMapping = GLES30.glGetUniformLocation(pbrProgram, "uToneMapping")
+            pbrUExposure = GLES30.glGetUniformLocation(pbrProgram, "uExposure")
+            pbrUContrast = GLES30.glGetUniformLocation(pbrProgram, "uContrast")
+            pbrUSaturation = GLES30.glGetUniformLocation(pbrProgram, "uSaturation")
+            pbrUTemperature = GLES30.glGetUniformLocation(pbrProgram, "uTemperature")
+            pbrUVignetteEnabled = GLES30.glGetUniformLocation(pbrProgram, "uVignetteEnabled")
+            pbrUVignetteStrength = GLES30.glGetUniformLocation(pbrProgram, "uVignetteStrength")
+            pbrUFogEnabled = GLES30.glGetUniformLocation(pbrProgram, "uFogEnabled")
+            pbrUFogDensity = GLES30.glGetUniformLocation(pbrProgram, "uFogDensity")
+            pbrUFogDistance = GLES30.glGetUniformLocation(pbrProgram, "uFogDistance")
+            pbrUFogColor = GLES30.glGetUniformLocation(pbrProgram, "uFogColor")
+            pbrUAmbientIntensity = GLES30.glGetUniformLocation(pbrProgram, "uAmbientIntensity")
+            pbrUEnvSkyColor = GLES30.glGetUniformLocation(pbrProgram, "uEnvSkyColor")
+            pbrUEnvGroundColor = GLES30.glGetUniformLocation(pbrProgram, "uEnvGroundColor")
+            pbrUViewportSize = GLES30.glGetUniformLocation(pbrProgram, "uViewportSize")
+        }
+        if (outlineProgram != 0) {
+            outlineUModel = GLES30.glGetUniformLocation(outlineProgram, "uModel")
+            outlineUView = GLES30.glGetUniformLocation(outlineProgram, "uView")
+            outlineUProj = GLES30.glGetUniformLocation(outlineProgram, "uProj")
+            outlineUNormalMatrix = GLES30.glGetUniformLocation(outlineProgram, "uNormalMatrix")
+            outlineUCameraPos = GLES30.glGetUniformLocation(outlineProgram, "uCameraPos")
+            outlineUThickness = GLES30.glGetUniformLocation(outlineProgram, "uOutlineThickness")
+            outlineUColor = GLES30.glGetUniformLocation(outlineProgram, "uOutlineColor")
         }
         if (gridProgram != 0) {
             gridUView = GLES30.glGetUniformLocation(gridProgram, "uView")
@@ -1211,7 +1507,7 @@ class ViewportRenderer(
         )
     }
 
-    private fun computeGizmoWorldScale(origin: Vec3): Float {
+    internal fun computeGizmoWorldScale(origin: Vec3): Float {
         val dist = camera.getEyePosition().distanceTo(origin)
         return (dist * 0.16f).coerceIn(0.45f, 18.0f)
     }
@@ -1272,6 +1568,13 @@ class ViewportRenderer(
         return closestOnRay.distanceTo(closestOnSeg)
     }
 
+    private fun hexColorToRgb(argb: Long): FloatArray {
+        val r = ((argb shr 16) and 0xFFL) / 255f
+        val g = ((argb shr 8) and 0xFFL) / 255f
+        val b = (argb and 0xFFL) / 255f
+        return floatArrayOf(r, g, b)
+    }
+
     // -------------------------------------------------------------------------
     // Enum Mappers & GL Utilities
     // -------------------------------------------------------------------------
@@ -1292,10 +1595,14 @@ class ViewportRenderer(
     private fun updateFpsCounter() {
         frameCount++
         val now = System.nanoTime()
+        if (lastFpsTimestampNs == 0L) {
+            lastFpsTimestampNs = now
+            return
+        }
         val elapsedNs = now - lastFpsTimestampNs
-        if (elapsedNs >= 1_000_000_000L) {
-            val fps = ((frameCount * 1_000_000_000L) / elapsedNs).toInt()
-            onFpsUpdate(fps)
+        if (elapsedNs >= FPS_REPORT_INTERVAL_NS) {
+            val fps = ((frameCount * 1_000_000_000L) / elapsedNs).toInt().coerceAtLeast(1)
+            onFpsUpdate?.invoke(fps)
             frameCount = 0
             lastFpsTimestampNs = now
         }

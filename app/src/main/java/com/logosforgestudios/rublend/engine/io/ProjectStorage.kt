@@ -174,7 +174,14 @@ object ProjectStorage {
             angleSnapDeg = prefs.getFloat("angleSnapDeg", defaults.angleSnapDeg),
             autosaveIntervalSec = prefs.getInt("autosaveIntervalSec", defaults.autosaveIntervalSec),
             undoHistoryLimit = prefs.getInt("undoHistoryLimit", defaults.undoHistoryLimit),
-            setupComplete = prefs.getBoolean("setupComplete", defaults.setupComplete)
+            setupComplete = prefs.getBoolean("setupComplete", defaults.setupComplete),
+            renderEngine = parseEnum(prefs.getString("renderEngine", null), defaults.renderEngine),
+            targetFps = prefs.getInt("targetFps", defaults.targetFps),
+            gizmoSensitivity = prefs.getFloat("gizmoSensitivity", defaults.gizmoSensitivity),
+            orbitSensitivity = prefs.getFloat("orbitSensitivity", defaults.orbitSensitivity),
+            outlineColorHex = prefs.getLong("outlineColorHex", defaults.outlineColorHex),
+            outlineThickness = prefs.getFloat("outlineThickness", defaults.outlineThickness),
+            showStatsOverlay = prefs.getBoolean("showStatsOverlay", defaults.showStatsOverlay)
         )
     }
 
@@ -193,6 +200,13 @@ object ProjectStorage {
             .putInt("autosaveIntervalSec", settings.autosaveIntervalSec)
             .putInt("undoHistoryLimit", settings.undoHistoryLimit)
             .putBoolean("setupComplete", settings.setupComplete)
+            .putString("renderEngine", settings.renderEngine.name)
+            .putInt("targetFps", settings.targetFps)
+            .putFloat("gizmoSensitivity", settings.gizmoSensitivity)
+            .putFloat("orbitSensitivity", settings.orbitSensitivity)
+            .putLong("outlineColorHex", settings.outlineColorHex)
+            .putFloat("outlineThickness", settings.outlineThickness)
+            .putBoolean("showStatsOverlay", settings.showStatsOverlay)
             .apply()
     }
 

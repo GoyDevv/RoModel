@@ -6,9 +6,12 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -18,14 +21,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.logosforgestudios.rublend.engine.math.Vec3
 import com.logosforgestudios.rublend.engine.scene.GizmoTool
 import com.logosforgestudios.rublend.engine.scene.InteractionMode
+import com.logosforgestudios.rublend.engine.scene.RenderEngine
 import com.logosforgestudios.rublend.engine.scene.ShadingMode
 import com.logosforgestudios.rublend.engine.scene.StudioScene
+import com.logosforgestudios.rublend.engine.scene.StudioSettings
 import kotlin.math.hypot
 
 /**
- * Composable OpenGL ES 3.0 3D Viewport hosting [GLSurfaceView] and [ViewportRenderer]
- * with smooth multi-touch camera navigation, interactive 3D gizmo dragging,
- * real-time sculpt stroke raycasting, and tap-to-select 3D object picking.
+ * Composable 3D Viewport hosting Google Filament 1.76.0 PBR (when active in PBR mode)
+ * with seamless automatic fallback to OpenGL ES 3.0 [GLSurfaceView] for Wireframe,
+ * MatCap, X-Ray, Solid, Sculpt, or unsupported GPUs. Shares a unified [ViewportRenderer]
+ * camera, multi-touch gesture controller, raycast picking, and calibrated 3D gizmos.
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -38,6 +44,8 @@ fun ViewportView(
     showGrid: Boolean,
     renderer: ViewportRenderer,
     modifier: Modifier = Modifier,
+    settings: StudioSettings = StudioSettings(),
+    onFpsUpdate: (Int) -> Unit = {},
     onSelectNode: (String?) -> Unit = {},
     onGizmoDrag: (axis: Int, delta: Float, tool: GizmoTool) -> Unit = { _, _, _ -> },
     onGizmoDragEnd: () -> Unit = {},
@@ -45,16 +53,34 @@ fun ViewportView(
     onSculptStrokeEnd: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     val currentSelectedNodeId by rememberUpdatedState(selectedNodeId)
     val currentInteractionMode by rememberUpdatedState(interactionMode)
     val currentGizmoTool by rememberUpdatedState(gizmoTool)
+    val currentSettings by rememberUpdatedState(settings)
+    val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
     val currentOnSelectNode by rememberUpdatedState(onSelectNode)
     val currentOnGizmoDrag by rememberUpdatedState(onGizmoDrag)
     val currentOnGizmoDragEnd by rememberUpdatedState(onGizmoDragEnd)
     val currentOnSculptStroke by rememberUpdatedState(onSculptStroke)
     val currentOnSculptStrokeEnd by rememberUpdatedState(onSculptStrokeEnd)
+
+    var filamentFailed by remember { mutableStateOf(false) }
+
+    // Keep shared ViewportRenderer state synchronized across both Filament and OpenGL ES 3.0 hosts
+    SideEffect {
+        renderer.updateScene(scene)
+        renderer.selectedNodeId = selectedNodeId
+        renderer.shadingMode = shadingMode
+        renderer.interactionMode = interactionMode
+        renderer.gizmoTool = gizmoTool
+        renderer.showGrid = showGrid
+        renderer.outlineColorHex = settings.outlineColorHex
+        renderer.outlineThickness = settings.outlineThickness
+        renderer.gizmoSensitivity = settings.gizmoSensitivity
+        renderer.orbitSensitivity = settings.orbitSensitivity
+        renderer.onFpsUpdate = { fps -> currentOnFpsUpdate(fps) }
+    }
 
     val touchSlop = remember(context) {
         ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(10f)
@@ -67,6 +93,8 @@ fun ViewportView(
             getSelectedNodeId = { currentSelectedNodeId },
             getInteractionMode = { currentInteractionMode },
             getGizmoTool = { currentGizmoTool },
+            getGizmoSensitivity = { currentSettings.gizmoSensitivity },
+            getOrbitSensitivity = { currentSettings.orbitSensitivity },
             onSelectNode = { currentOnSelectNode(it) },
             onGizmoDrag = { axis, delta, tool -> currentOnGizmoDrag(axis, delta, tool) },
             onGizmoDragEnd = { currentOnGizmoDragEnd() },
@@ -74,6 +102,58 @@ fun ViewportView(
             onSculptStrokeEnd = { currentOnSculptStrokeEnd() }
         )
     }
+
+    val useFilament = settings.renderEngine == RenderEngine.FILAMENT &&
+        shadingMode == ShadingMode.PBR &&
+        interactionMode != InteractionMode.SCULPT &&
+        !filamentFailed
+
+    if (useFilament) {
+        FilamentViewportHost(
+            scene = scene,
+            selectedNodeId = selectedNodeId,
+            interactionMode = interactionMode,
+            gizmoTool = gizmoTool,
+            showGrid = showGrid,
+            renderer = renderer,
+            settings = settings,
+            onTouchEvent = { event -> touchController.onTouchEvent(event) },
+            onFpsUpdate = { fps -> currentOnFpsUpdate(fps) },
+            onFilamentUnavailable = { filamentFailed = true },
+            modifier = modifier
+        )
+    } else {
+        OpenGlViewportHost(
+            scene = scene,
+            selectedNodeId = selectedNodeId,
+            shadingMode = shadingMode,
+            interactionMode = interactionMode,
+            gizmoTool = gizmoTool,
+            showGrid = showGrid,
+            renderer = renderer,
+            settings = settings,
+            touchController = touchController,
+            modifier = modifier
+        )
+    }
+}
+
+@SuppressLint("ClickableViewAccessibility")
+@Composable
+private fun OpenGlViewportHost(
+    scene: StudioScene,
+    selectedNodeId: String?,
+    shadingMode: ShadingMode,
+    interactionMode: InteractionMode,
+    gizmoTool: GizmoTool,
+    showGrid: Boolean,
+    renderer: ViewportRenderer,
+    settings: StudioSettings,
+    touchController: ViewportTouchController,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val glSurfaceView = remember(context, renderer) {
         GLSurfaceView(context).apply {
@@ -114,6 +194,10 @@ fun ViewportView(
             renderer.interactionMode = interactionMode
             renderer.gizmoTool = gizmoTool
             renderer.showGrid = showGrid
+            renderer.outlineColorHex = settings.outlineColorHex
+            renderer.outlineThickness = settings.outlineThickness
+            renderer.gizmoSensitivity = settings.gizmoSensitivity
+            renderer.orbitSensitivity = settings.orbitSensitivity
         }
     )
 }
@@ -130,6 +214,8 @@ private class ViewportTouchController(
     private val getSelectedNodeId: () -> String?,
     private val getInteractionMode: () -> InteractionMode,
     private val getGizmoTool: () -> GizmoTool,
+    private val getGizmoSensitivity: () -> Float,
+    private val getOrbitSensitivity: () -> Float,
     private val onSelectNode: (String?) -> Unit,
     private val onGizmoDrag: (axis: Int, delta: Float, tool: GizmoTool) -> Unit,
     private val onGizmoDragEnd: () -> Unit,
@@ -228,8 +314,9 @@ private class ViewportTouchController(
 
                     val dx = midX - lastMidX
                     val dy = midY - lastMidY
+                    val orbitSens = getOrbitSensitivity().coerceIn(0.2f, 3.0f)
                     if (absVal(dx) > 0.25f || absVal(dy) > 0.25f) {
-                        renderer.camera.pan(dx, dy)
+                        renderer.camera.pan(dx * orbitSens, dy * orbitSens)
                     }
                     if (lastSpan > 1f) {
                         val scale = span / lastSpan
@@ -271,7 +358,7 @@ private class ViewportTouchController(
                             if (activeGizmoAxis in 0..2) {
                                 val tool = getGizmoTool()
                                 val delta = if (tool == GizmoTool.ROTATE) {
-                                    (dx - dy) * 0.45f
+                                    ((dx - dy) * 0.22f * getGizmoSensitivity()).coerceIn(-10f, 10f)
                                 } else {
                                     renderer.computeAxisDragDelta(activeGizmoAxis, dx, dy)
                                 }
@@ -283,7 +370,8 @@ private class ViewportTouchController(
 
                         GestureMode.ORBIT -> {
                             if (movedBeyondSlop) {
-                                renderer.camera.orbit(dx, dy)
+                                val orbitSens = getOrbitSensitivity().coerceIn(0.2f, 3.0f)
+                                renderer.camera.orbit(dx * orbitSens, dy * orbitSens)
                             }
                         }
 

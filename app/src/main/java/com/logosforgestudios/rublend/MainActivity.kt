@@ -2,6 +2,7 @@ package com.logosforgestudios.rublend
 
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -86,6 +87,7 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         configureImmersiveFullscreen()
+        unlockMaxDisplayRefreshRate()
 
         setContent {
             RuBlendRoot()
@@ -105,6 +107,29 @@ class MainActivity : ComponentActivity() {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unlockMaxDisplayRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+            val lp = window.attributes
+            if (bestMode != null) {
+                lp.preferredDisplayModeId = bestMode.modeId
+                lp.preferredRefreshRate = bestMode.refreshRate
+            } else {
+                lp.preferredRefreshRate = 120f
+            }
+            window.attributes = lp
+        }
     }
 }
 
@@ -168,6 +193,12 @@ private fun RuBlendRoot() {
                     is AppDestination.Studio -> {
                         StudioScreen(
                             viewModel = studioViewModel,
+                            settings = settings,
+                            onSettingsChanged = { updatedSettings: StudioSettings ->
+                                ProjectStorage.saveSettings(context, updatedSettings)
+                                settings = updatedSettings
+                                studioViewModel.applySettings(updatedSettings)
+                            },
                             onBackToHub = {
                                 studioViewModel.saveProject()
                                 activeProjectId = null

@@ -19,7 +19,102 @@ enum class NodeType {
 enum class LightKind {
     DIRECTIONAL,
     POINT,
-    SPOT
+    SPOT,
+    AREA,
+    HEMISPHERE
+}
+
+enum class RenderEngine {
+    FILAMENT,
+    OPENGL_ES3
+}
+
+enum class ToneMappingMode {
+    ACES_FILMIC,
+    AGX,
+    FILMIC,
+    LINEAR
+}
+
+enum class EnvironmentPreset {
+    STUDIO_NEUTRAL,
+    SUNSET_WARM,
+    CYBERPUNK_NEON,
+    NIGHT_MOON,
+    OVERCAST_SOFT
+}
+
+data class PostProcessSettings(
+    val enabled: Boolean = true,
+    val toneMapping: ToneMappingMode = ToneMappingMode.ACES_FILMIC,
+    val exposure: Float = 1.05f,
+    val contrast: Float = 1.02f,
+    val saturation: Float = 1.04f,
+    val temperature: Float = 0.0f,
+    val bloomEnabled: Boolean = true,
+    val bloomStrength: Float = 0.22f,
+    val bloomThreshold: Boolean = true,
+    val ssaoEnabled: Boolean = true,
+    val ssaoRadius: Float = 0.35f,
+    val ssaoIntensity: Float = 1.0f,
+    val vignetteEnabled: Boolean = true,
+    val vignetteStrength: Float = 0.22f,
+    val fogEnabled: Boolean = false,
+    val fogDensity: Float = 0.05f,
+    val fogDistance: Float = 6.0f,
+    val fogColor: FloatArray = floatArrayOf(0.11f, 0.13f, 0.17f),
+    val fxaaEnabled: Boolean = true,
+    val ditheringEnabled: Boolean = true,
+    val ambientIntensity: Float = 1.0f,
+    val environmentPreset: EnvironmentPreset = EnvironmentPreset.STUDIO_NEUTRAL
+) {
+    fun deepCopy(): PostProcessSettings = copy(fogColor = fogColor.copyOf())
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PostProcessSettings) return false
+        return enabled == other.enabled &&
+            toneMapping == other.toneMapping &&
+            exposure == other.exposure &&
+            contrast == other.contrast &&
+            saturation == other.saturation &&
+            temperature == other.temperature &&
+            bloomEnabled == other.bloomEnabled &&
+            bloomStrength == other.bloomStrength &&
+            bloomThreshold == other.bloomThreshold &&
+            ssaoEnabled == other.ssaoEnabled &&
+            ssaoRadius == other.ssaoRadius &&
+            ssaoIntensity == other.ssaoIntensity &&
+            vignetteEnabled == other.vignetteEnabled &&
+            vignetteStrength == other.vignetteStrength &&
+            fogEnabled == other.fogEnabled &&
+            fogDensity == other.fogDensity &&
+            fogDistance == other.fogDistance &&
+            fogColor.contentEquals(other.fogColor) &&
+            fxaaEnabled == other.fxaaEnabled &&
+            ditheringEnabled == other.ditheringEnabled &&
+            ambientIntensity == other.ambientIntensity &&
+            environmentPreset == other.environmentPreset
+    }
+
+    override fun hashCode(): Int {
+        var result = enabled.hashCode()
+        result = 31 * result + toneMapping.hashCode()
+        result = 31 * result + exposure.hashCode()
+        result = 31 * result + contrast.hashCode()
+        result = 31 * result + saturation.hashCode()
+        result = 31 * result + temperature.hashCode()
+        result = 31 * result + bloomEnabled.hashCode()
+        result = 31 * result + bloomStrength.hashCode()
+        result = 31 * result + ssaoEnabled.hashCode()
+        result = 31 * result + vignetteEnabled.hashCode()
+        result = 31 * result + fogEnabled.hashCode()
+        result = 31 * result + fogColor.contentHashCode()
+        result = 31 * result + fxaaEnabled.hashCode()
+        result = 31 * result + ambientIntensity.hashCode()
+        result = 31 * result + environmentPreset.hashCode()
+        return result
+    }
 }
 
 enum class ShadingMode {
@@ -404,7 +499,8 @@ data class StudioScene(
     val clips: List<AnimationClip> = emptyList(),
     val activeClipId: String? = null,
     val ambientColor: FloatArray = floatArrayOf(0.18f, 0.20f, 0.24f),
-    val backgroundColor: FloatArray = floatArrayOf(0.11f, 0.12f, 0.15f)
+    val backgroundColor: FloatArray = floatArrayOf(0.11f, 0.12f, 0.15f),
+    val postProcess: PostProcessSettings = PostProcessSettings()
 ) {
     fun findNode(id: String): SceneNode? = nodes.firstOrNull { it.id == id }
 
@@ -441,7 +537,8 @@ data class StudioScene(
         },
         activeClipId = activeClipId,
         ambientColor = ambientColor.copyOf(),
-        backgroundColor = backgroundColor.copyOf()
+        backgroundColor = backgroundColor.copyOf(),
+        postProcess = postProcess.deepCopy()
     )
 
     override fun equals(other: Any?): Boolean {
@@ -452,7 +549,8 @@ data class StudioScene(
             clips == other.clips &&
             activeClipId == other.activeClipId &&
             ambientColor.contentEquals(other.ambientColor) &&
-            backgroundColor.contentEquals(other.backgroundColor)
+            backgroundColor.contentEquals(other.backgroundColor) &&
+            postProcess == other.postProcess
     }
 
     override fun hashCode(): Int {
@@ -462,6 +560,7 @@ data class StudioScene(
         result = 31 * result + (activeClipId?.hashCode() ?: 0)
         result = 31 * result + ambientColor.contentHashCode()
         result = 31 * result + backgroundColor.contentHashCode()
+        result = 31 * result + postProcess.hashCode()
         return result
     }
 }
@@ -478,5 +577,12 @@ data class StudioSettings(
     val angleSnapDeg: Float = 15.0f,
     val autosaveIntervalSec: Int = 120,
     val undoHistoryLimit: Int = 50,
-    val setupComplete: Boolean = false
+    val setupComplete: Boolean = false,
+    val renderEngine: RenderEngine = RenderEngine.FILAMENT,
+    val targetFps: Int = 0, // 0 = Unlimited (Max Display Refresh Rate)
+    val gizmoSensitivity: Float = 1.0f,
+    val orbitSensitivity: Float = 1.0f,
+    val outlineColorHex: Long = 0xFF4DA3FFL,
+    val outlineThickness: Float = 1.0f,
+    val showStatsOverlay: Boolean = true
 )

@@ -534,6 +534,523 @@ object PrimitiveGenerator {
         return b.build().recomputeNormals()
     }
 
+    // -------------------------------------------------------------------------
+    // Custom Parts Procedural Generators
+    // -------------------------------------------------------------------------
+
+    private fun addFlatQuad(
+        b: MeshBuilder,
+        p0: FloatArray,
+        p1: FloatArray,
+        p2: FloatArray,
+        p3: FloatArray,
+        u0: Float = 0f,
+        v0: Float = 0f,
+        u1: Float = 1f,
+        v1: Float = 1f
+    ) {
+        val e1x = p1[0] - p0[0]; val e1y = p1[1] - p0[1]; val e1z = p1[2] - p0[2]
+        val e2x = p2[0] - p0[0]; val e2y = p2[1] - p0[1]; val e2z = p2[2] - p0[2]
+        var nx = e1y * e2z - e1z * e2y
+        var ny = e1z * e2x - e1x * e2z
+        var nz = e1x * e2y - e1y * e2x
+        val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
+        nx /= len; ny /= len; nz /= len
+        val i0 = b.addVertex(p0[0], p0[1], p0[2], nx, ny, nz, u0, v0)
+        val i1 = b.addVertex(p1[0], p1[1], p1[2], nx, ny, nz, u1, v0)
+        val i2 = b.addVertex(p2[0], p2[1], p2[2], nx, ny, nz, u1, v1)
+        val i3 = b.addVertex(p3[0], p3[1], p3[2], nx, ny, nz, u0, v1)
+        b.addQuad(i0, i1, i2, i3)
+    }
+
+    private fun addFlatTri(
+        b: MeshBuilder,
+        p0: FloatArray,
+        p1: FloatArray,
+        p2: FloatArray,
+        u0: Float = 0f,
+        v0: Float = 0f,
+        u1: Float = 1f,
+        v1: Float = 0f,
+        u2: Float = 0.5f,
+        v2: Float = 1f
+    ) {
+        val e1x = p1[0] - p0[0]; val e1y = p1[1] - p0[1]; val e1z = p1[2] - p0[2]
+        val e2x = p2[0] - p0[0]; val e2y = p2[1] - p0[1]; val e2z = p2[2] - p0[2]
+        var nx = e1y * e2z - e1z * e2y
+        var ny = e1z * e2x - e1x * e2z
+        var nz = e1x * e2y - e1y * e2x
+        val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
+        nx /= len; ny /= len; nz /= len
+        val i0 = b.addVertex(p0[0], p0[1], p0[2], nx, ny, nz, u0, v0)
+        val i1 = b.addVertex(p1[0], p1[1], p1[2], nx, ny, nz, u1, v1)
+        val i2 = b.addVertex(p2[0], p2[1], p2[2], nx, ny, nz, u2, v2)
+        b.addTriangle(i0, i1, i2)
+    }
+
+    private fun addAxisBox(
+        b: MeshBuilder,
+        minX: Float,
+        minY: Float,
+        minZ: Float,
+        maxX: Float,
+        maxY: Float,
+        maxZ: Float
+    ) {
+        // +Z Front
+        addFlatQuad(b, floatArrayOf(minX, minY, maxZ), floatArrayOf(maxX, minY, maxZ), floatArrayOf(maxX, maxY, maxZ), floatArrayOf(minX, maxY, maxZ))
+        // -Z Back
+        addFlatQuad(b, floatArrayOf(maxX, minY, minZ), floatArrayOf(minX, minY, minZ), floatArrayOf(minX, maxY, minZ), floatArrayOf(maxX, maxY, minZ))
+        // +X Right
+        addFlatQuad(b, floatArrayOf(maxX, minY, maxZ), floatArrayOf(maxX, minY, minZ), floatArrayOf(maxX, maxY, minZ), floatArrayOf(maxX, maxY, maxZ))
+        // -X Left
+        addFlatQuad(b, floatArrayOf(minX, minY, minZ), floatArrayOf(minX, minY, maxZ), floatArrayOf(minX, maxY, maxZ), floatArrayOf(minX, maxY, minZ))
+        // +Y Top
+        addFlatQuad(b, floatArrayOf(minX, maxY, maxZ), floatArrayOf(maxX, maxY, maxZ), floatArrayOf(maxX, maxY, minZ), floatArrayOf(minX, maxY, minZ))
+        // -Y Bottom
+        addFlatQuad(b, floatArrayOf(minX, minY, minZ), floatArrayOf(maxX, minY, minZ), floatArrayOf(maxX, minY, maxZ), floatArrayOf(minX, minY, maxZ))
+    }
+
+    private fun scaleMeshNonUniform(mesh: MeshData, sx: Float, sy: Float, sz: Float): MeshData {
+        val safeX = sx.coerceAtLeast(1e-4f)
+        val safeY = sy.coerceAtLeast(1e-4f)
+        val safeZ = sz.coerceAtLeast(1e-4f)
+        val verts = mesh.vertices.copyOf()
+        val norms = mesh.normals.copyOf()
+        val invX = 1f / safeX
+        val invY = 1f / safeY
+        val invZ = 1f / safeZ
+        var i = 0
+        while (i + 2 < verts.size) {
+            verts[i] *= safeX
+            verts[i + 1] *= safeY
+            verts[i + 2] *= safeZ
+
+            val nx = norms[i] * invX
+            val ny = norms[i + 1] * invY
+            val nz = norms[i + 2] * invZ
+            val len = sqrt(nx * nx + ny * ny + nz * nz)
+            if (len > 1e-6f) {
+                val invLen = 1f / len
+                norms[i] = nx * invLen
+                norms[i + 1] = ny * invLen
+                norms[i + 2] = nz * invLen
+            }
+            i += 3
+        }
+        return mesh.copy(vertices = verts, normals = norms)
+    }
+
+    fun createWedge(width: Float = 1.4f, height: Float = 1.0f, depth: Float = 1.4f): MeshData {
+        val hx = width.coerceAtLeast(0.05f) * 0.5f
+        val hy = height.coerceAtLeast(0.05f) * 0.5f
+        val hz = depth.coerceAtLeast(0.05f) * 0.5f
+        val b = MeshBuilder(18, 24)
+
+        val fbl = floatArrayOf(-hx, -hy, hz)
+        val fbr = floatArrayOf(hx, -hy, hz)
+        val bbl = floatArrayOf(-hx, -hy, -hz)
+        val bbr = floatArrayOf(hx, -hy, -hz)
+        val btl = floatArrayOf(-hx, hy, -hz)
+        val btr = floatArrayOf(hx, hy, -hz)
+
+        // Bottom (-Y)
+        addFlatQuad(b, bbl, bbr, fbr, fbl)
+        // Back (-Z)
+        addFlatQuad(b, bbr, bbl, btl, btr)
+        // Sloped ramp (+Y, +Z)
+        addFlatQuad(b, fbl, fbr, btr, btl)
+        // Right side (+X)
+        addFlatTri(b, fbr, bbr, btr, 0f, 0f, 1f, 0f, 1f, 1f)
+        // Left side (-X)
+        addFlatTri(b, bbl, fbl, btl, 0f, 0f, 1f, 0f, 0f, 1f)
+
+        return b.build()
+    }
+
+    fun createCornerWedge(width: Float = 1.4f, height: Float = 1.0f, depth: Float = 1.4f): MeshData {
+        val hx = width.coerceAtLeast(0.05f) * 0.5f
+        val hy = height.coerceAtLeast(0.05f) * 0.5f
+        val hz = depth.coerceAtLeast(0.05f) * 0.5f
+        val b = MeshBuilder(16, 18)
+
+        val b0 = floatArrayOf(-hx, -hy, -hz)
+        val b1 = floatArrayOf(hx, -hy, -hz)
+        val b2 = floatArrayOf(hx, -hy, hz)
+        val b3 = floatArrayOf(-hx, -hy, hz)
+        val top = floatArrayOf(hx, hy, -hz)
+
+        // Base (-Y)
+        addFlatQuad(b, b0, b1, b2, b3)
+        // Back vertical face (-Z)
+        addFlatTri(b, b1, b0, top, 0f, 0f, 1f, 0f, 0f, 1f)
+        // Right vertical face (+X)
+        addFlatTri(b, b2, b1, top, 0f, 0f, 1f, 0f, 1f, 1f)
+        // Front sloped face (+Z, +Y)
+        addFlatTri(b, b3, b2, top, 0f, 0f, 1f, 0f, 1f, 1f)
+        // Left sloped face (-X, +Y)
+        addFlatTri(b, b0, b3, top, 0f, 0f, 1f, 0f, 0f, 1f)
+
+        return b.build()
+    }
+
+    fun createArch(
+        width: Float = 2.0f,
+        height: Float = 2.0f,
+        depth: Float = 0.6f,
+        thickness: Float = 0.35f,
+        segments: Int = 14
+    ): MeshData {
+        val w = width.coerceAtLeast(0.2f)
+        val h = height.coerceAtLeast(0.2f)
+        val d = depth.coerceAtLeast(0.05f)
+        val segs = max(4, segments)
+
+        val outerRx = w * 0.5f
+        val outerRy = min(outerRx, h)
+        val t = thickness.coerceIn(0.04f, min(outerRx * 0.85f, outerRy * 0.85f))
+        val innerRx = (outerRx - t).coerceAtLeast(0.04f)
+        val innerRy = (outerRy - t).coerceAtLeast(0.04f)
+        val hy = h * 0.5f
+        val hz = d * 0.5f
+        val springY = hy - outerRy
+        val hasPillars = (springY - (-hy)) > 1e-4f
+
+        val outerPts = ArrayList<FloatArray>(segs + 3)
+        val innerPts = ArrayList<FloatArray>(segs + 3)
+
+        if (hasPillars) {
+            outerPts.add(floatArrayOf(outerRx, -hy))
+            innerPts.add(floatArrayOf(innerRx, -hy))
+        }
+        for (i in 0..segs) {
+            val theta = (i.toFloat() / segs) * PI.toFloat()
+            val c = cos(theta)
+            val s = sin(theta)
+            outerPts.add(floatArrayOf(c * outerRx, springY + s * outerRy))
+            innerPts.add(floatArrayOf(c * innerRx, springY + s * innerRy))
+        }
+        if (hasPillars) {
+            outerPts.add(floatArrayOf(-outerRx, -hy))
+            innerPts.add(floatArrayOf(-innerRx, -hy))
+        }
+
+        val count = outerPts.size - 1
+        val b = MeshBuilder(count * 16 + 8, count * 24 + 12)
+
+        for (k in 0 until count) {
+            val u0 = k.toFloat() / count
+            val u1 = (k + 1).toFloat() / count
+            val o0 = outerPts[k]
+            val o1 = outerPts[k + 1]
+            val i0 = innerPts[k]
+            val i1 = innerPts[k + 1]
+
+            val o0f = floatArrayOf(o0[0], o0[1], hz)
+            val o1f = floatArrayOf(o1[0], o1[1], hz)
+            val i0f = floatArrayOf(i0[0], i0[1], hz)
+            val i1f = floatArrayOf(i1[0], i1[1], hz)
+
+            val o0b = floatArrayOf(o0[0], o0[1], -hz)
+            val o1b = floatArrayOf(o1[0], o1[1], -hz)
+            val i0b = floatArrayOf(i0[0], i0[1], -hz)
+            val i1b = floatArrayOf(i1[0], i1[1], -hz)
+
+            // Front (+Z)
+            addFlatQuad(b, i0f, o0f, o1f, i1f, u0, 0f, u1, 1f)
+            // Back (-Z)
+            addFlatQuad(b, o0b, i0b, i1b, o1b, u0, 0f, u1, 1f)
+            // Outer rim
+            addFlatQuad(b, o0f, o0b, o1b, o1f, u0, 0f, u1, 1f)
+            // Inner rim
+            addFlatQuad(b, i0b, i0f, i1f, i1b, u0, 0f, u1, 1f)
+        }
+
+        // Right foot bottom cap (-Y)
+        val fO = outerPts.first()
+        val fI = innerPts.first()
+        addFlatQuad(
+            b,
+            floatArrayOf(fI[0], fI[1], -hz),
+            floatArrayOf(fO[0], fO[1], -hz),
+            floatArrayOf(fO[0], fO[1], hz),
+            floatArrayOf(fI[0], fI[1], hz)
+        )
+
+        // Left foot bottom cap (-Y)
+        val lO = outerPts.last()
+        val lI = innerPts.last()
+        addFlatQuad(
+            b,
+            floatArrayOf(lO[0], lO[1], -hz),
+            floatArrayOf(lI[0], lI[1], -hz),
+            floatArrayOf(lI[0], lI[1], hz),
+            floatArrayOf(lO[0], lO[1], hz)
+        )
+
+        return b.build()
+    }
+
+    fun createStairs(
+        width: Float = 1.6f,
+        height: Float = 1.4f,
+        depth: Float = 2.0f,
+        steps: Int = 6
+    ): MeshData {
+        val w = width.coerceAtLeast(0.1f)
+        val h = height.coerceAtLeast(0.1f)
+        val d = depth.coerceAtLeast(0.1f)
+        val n = steps.coerceIn(2, 32)
+        val hx = w * 0.5f
+        val hy = h * 0.5f
+        val hz = d * 0.5f
+        val stepH = h / n
+        val stepD = d / n
+
+        val b = MeshBuilder(n * 24, n * 36)
+        for (i in 0 until n) {
+            val topY = -hy + (i + 1) * stepH
+            val maxZ = hz - i * stepD
+            val minZ = hz - (i + 1) * stepD
+            addAxisBox(b, -hx, -hy, minZ, hx, topY, maxZ)
+        }
+        return b.build()
+    }
+
+    fun createPipe(
+        outerRadius: Float = 0.6f,
+        innerRadius: Float = 0.4f,
+        height: Float = 1.6f,
+        segments: Int = 24
+    ): MeshData {
+        val segs = max(6, segments)
+        val rOut = outerRadius.coerceAtLeast(0.05f)
+        val rIn = innerRadius.coerceIn(0.01f, rOut * 0.94f)
+        val halfH = height.coerceAtLeast(0.05f) * 0.5f
+        val b = MeshBuilder((segs + 1) * 8, segs * 24)
+
+        // Outer wall (outward CCW)
+        val outerStart = b.vertexCount
+        for (s in 0..segs) {
+            val u = s.toFloat() / segs
+            val theta = u * TWO_PI
+            val cx = cos(theta)
+            val cz = sin(theta)
+            b.addVertex(cx * rOut, -halfH, cz * rOut, cx, 0f, cz, u, 0f)
+            b.addVertex(cx * rOut, halfH, cz * rOut, cx, 0f, cz, u, 1f)
+        }
+        for (s in 0 until segs) {
+            val i0 = outerStart + s * 2
+            val i1 = i0 + 1
+            val i2 = i0 + 2
+            val i3 = i0 + 3
+            b.addTriangle(i0, i1, i3)
+            b.addTriangle(i0, i3, i2)
+        }
+
+        // Inner wall (inward-facing toward bore center)
+        val innerStart = b.vertexCount
+        for (s in 0..segs) {
+            val u = s.toFloat() / segs
+            val theta = u * TWO_PI
+            val cx = cos(theta)
+            val cz = sin(theta)
+            b.addVertex(cx * rIn, -halfH, cz * rIn, -cx, 0f, -cz, u, 0f)
+            b.addVertex(cx * rIn, halfH, cz * rIn, -cx, 0f, -cz, u, 1f)
+        }
+        for (s in 0 until segs) {
+            val i0 = innerStart + s * 2
+            val i1 = i0 + 1
+            val i2 = i0 + 2
+            val i3 = i0 + 3
+            b.addTriangle(i0, i2, i3)
+            b.addTriangle(i0, i3, i1)
+        }
+
+        // Top annular cap (+Y)
+        val topStart = b.vertexCount
+        for (s in 0..segs) {
+            val u = s.toFloat() / segs
+            val theta = u * TWO_PI
+            val cx = cos(theta)
+            val cz = sin(theta)
+            b.addVertex(cx * rIn, halfH, cz * rIn, 0f, 1f, 0f, u, 0f)
+            b.addVertex(cx * rOut, halfH, cz * rOut, 0f, 1f, 0f, u, 1f)
+        }
+        for (s in 0 until segs) {
+            val in0 = topStart + s * 2
+            val out0 = in0 + 1
+            val in1 = in0 + 2
+            val out1 = in0 + 3
+            b.addQuad(in0, in1, out1, out0)
+        }
+
+        // Bottom annular cap (-Y)
+        val botStart = b.vertexCount
+        for (s in 0..segs) {
+            val u = s.toFloat() / segs
+            val theta = u * TWO_PI
+            val cx = cos(theta)
+            val cz = sin(theta)
+            b.addVertex(cx * rIn, -halfH, cz * rIn, 0f, -1f, 0f, u, 0f)
+            b.addVertex(cx * rOut, -halfH, cz * rOut, 0f, -1f, 0f, u, 1f)
+        }
+        for (s in 0 until segs) {
+            val in0 = botStart + s * 2
+            val out0 = in0 + 1
+            val in1 = in0 + 2
+            val out1 = in0 + 3
+            b.addQuad(in0, out0, out1, in1)
+        }
+
+        return b.build()
+    }
+
+    fun createGear(radius: Float = 0.8f, thickness: Float = 0.25f, teeth: Int = 12): MeshData {
+        val toothCount = teeth.coerceIn(5, 48)
+        val outerR = radius.coerceAtLeast(0.1f)
+        val rootR = outerR * 0.78f
+        val boreR = outerR * 0.28f
+        val halfT = thickness.coerceAtLeast(0.02f) * 0.5f
+
+        val totalSteps = toothCount * 4
+        val ox = FloatArray(totalSteps)
+        val oz = FloatArray(totalSteps)
+        val bx = FloatArray(totalSteps)
+        val bz = FloatArray(totalSteps)
+
+        val da = TWO_PI / toothCount
+        for (t in 0 until toothCount) {
+            val baseAngle = t * da
+            val angles = floatArrayOf(
+                baseAngle,
+                baseAngle + da * 0.18f,
+                baseAngle + da * 0.52f,
+                baseAngle + da * 0.70f
+            )
+            val radii = floatArrayOf(rootR, outerR, outerR, rootR)
+            for (sub in 0 until 4) {
+                val idx = t * 4 + sub
+                val a = angles[sub]
+                val c = cos(a)
+                val s = sin(a)
+                ox[idx] = c * radii[sub]
+                oz[idx] = s * radii[sub]
+                bx[idx] = c * boreR
+                bz[idx] = s * boreR
+            }
+        }
+
+        val b = MeshBuilder(totalSteps * 16, totalSteps * 24)
+        for (i in 0 until totalSteps) {
+            val next = (i + 1) % totalSteps
+            val u0 = i.toFloat() / totalSteps
+            val u1 = (i + 1).toFloat() / totalSteps
+
+            val o0Bot = floatArrayOf(ox[i], -halfT, oz[i])
+            val o0Top = floatArrayOf(ox[i], halfT, oz[i])
+            val o1Bot = floatArrayOf(ox[next], -halfT, oz[next])
+            val o1Top = floatArrayOf(ox[next], halfT, oz[next])
+
+            val b0Bot = floatArrayOf(bx[i], -halfT, bz[i])
+            val b0Top = floatArrayOf(bx[i], halfT, bz[i])
+            val b1Bot = floatArrayOf(bx[next], -halfT, bz[next])
+            val b1Top = floatArrayOf(bx[next], halfT, bz[next])
+
+            // Top face (+Y)
+            addFlatQuad(b, b0Top, b1Top, o1Top, o0Top, u0, 0f, u1, 1f)
+            // Bottom face (-Y)
+            addFlatQuad(b, b0Bot, o0Bot, o1Bot, b1Bot, u0, 0f, u1, 1f)
+            // Outer tooth rim
+            addFlatQuad(b, o0Bot, o0Top, o1Top, o1Bot, u0, 0f, u1, 1f)
+            // Inner bore rim
+            addFlatQuad(b, b0Bot, b1Bot, b1Top, b0Top, u0, 0f, u1, 1f)
+        }
+
+        return b.build()
+    }
+
+    fun createHollowBox(
+        width: Float = 1.6f,
+        height: Float = 1.4f,
+        depth: Float = 1.6f,
+        wallThickness: Float = 0.16f
+    ): MeshData {
+        val w = width.coerceAtLeast(0.15f)
+        val h = height.coerceAtLeast(0.15f)
+        val d = depth.coerceAtLeast(0.15f)
+        val hx = w * 0.5f
+        val hy = h * 0.5f
+        val hz = d * 0.5f
+        val t = wallThickness.coerceIn(0.02f, min(min(hx, hy), hz) * 0.8f)
+
+        val b = MeshBuilder(120, 180)
+        // Floor (-Y)
+        addAxisBox(b, -hx, -hy, -hz, hx, -hy + t, hz)
+        // Ceiling (+Y)
+        addAxisBox(b, -hx, hy - t, -hz, hx, hy, hz)
+        // Back wall (-Z)
+        addAxisBox(b, -hx, -hy + t, -hz, hx, hy - t, -hz + t)
+        // Left wall (-X)
+        addAxisBox(b, -hx, -hy + t, -hz + t, -hx + t, hy - t, hz)
+        // Right wall (+X)
+        addAxisBox(b, hx - t, -hy + t, -hz + t, hx, hy - t, hz)
+
+        return b.build()
+    }
+
+    fun createCustomPart(
+        shape: String,
+        width: Float = 1.4f,
+        height: Float = 1.2f,
+        depth: Float = 1.4f,
+        segments: Int = 16,
+        wallThickness: Float = 0.2f
+    ): MeshData {
+        val w = width.coerceAtLeast(0.05f)
+        val h = height.coerceAtLeast(0.05f)
+        val d = depth.coerceAtLeast(0.05f)
+        val segs = segments.coerceIn(4, 64)
+        val wt = wallThickness.coerceAtLeast(0.02f)
+
+        return when (shape.trim().lowercase().replace(" ", "").replace("_", "")) {
+            "box", "cube" -> createBox(w, h, d)
+            "wedge" -> createWedge(w, h, d)
+            "cornerwedge" -> createCornerWedge(w, h, d)
+            "arch" -> createArch(width = w, height = h, depth = d, thickness = wt, segments = segs)
+            "stairs" -> createStairs(width = w, height = h, depth = d, steps = segs.coerceIn(2, 24))
+            "pipe" -> {
+                val minSpan = min(w, d).coerceAtLeast(0.1f)
+                val relWall = (wt / minSpan).coerceIn(0.05f, 0.44f)
+                val unitPipe = createPipe(
+                    outerRadius = 0.5f,
+                    innerRadius = (0.5f - relWall).coerceAtLeast(0.06f),
+                    height = 1.0f,
+                    segments = segs
+                )
+                scaleMeshNonUniform(unitPipe, w, h, d)
+            }
+            "gear" -> {
+                val unitGear = createGear(
+                    radius = 0.5f,
+                    thickness = 1.0f,
+                    teeth = segs.coerceIn(5, 36)
+                )
+                scaleMeshNonUniform(unitGear, w, h, d)
+            }
+            "hollowbox" -> createHollowBox(width = w, height = h, depth = d, wallThickness = wt)
+            "cylinder" -> {
+                val unitCyl = createCylinder(radius = 0.5f, height = 1.0f, segments = segs)
+                scaleMeshNonUniform(unitCyl, w, h, d)
+            }
+            "sphere" -> {
+                val unitSphere = createUVSphere(radius = 0.5f, segments = segs, rings = max(8, segs / 2))
+                scaleMeshNonUniform(unitSphere, w, h, d)
+            }
+            else -> createBox(w, h, d)
+        }
+    }
+
     private fun hash2D(ix: Int, iz: Int, seed: Long): Float {
         var n = ix.toLong() * 374761393L + iz.toLong() * 668265263L + seed * 1442695041L
         n = (n xor (n ushr 13)) * 1274126177L
