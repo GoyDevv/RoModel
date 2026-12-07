@@ -1,37 +1,33 @@
 package com.logosforgestudios.rublend.engine.render
 
 import android.annotation.SuppressLint
-import android.opengl.GLSurfaceView
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.logosforgestudios.rublend.engine.math.Vec3
 import com.logosforgestudios.rublend.engine.scene.GizmoTool
 import com.logosforgestudios.rublend.engine.scene.InteractionMode
-import com.logosforgestudios.rublend.engine.scene.RenderEngine
 import com.logosforgestudios.rublend.engine.scene.ShadingMode
 import com.logosforgestudios.rublend.engine.scene.StudioScene
 import com.logosforgestudios.rublend.engine.scene.StudioSettings
 import kotlin.math.hypot
 
 /**
- * Composable 3D Viewport hosting Google Filament 1.76.0 PBR (when active in PBR mode)
- * with seamless automatic fallback to OpenGL ES 3.0 [GLSurfaceView] for Wireframe,
- * MatCap, X-Ray, Solid, Sculpt, or unsupported GPUs. Shares a unified [ViewportRenderer]
- * camera, multi-touch gesture controller, raycast picking, and calibrated 3D gizmos.
+ * Composable 3D Viewport powered 100% by Google Filament 1.69.5 (Vulkan + OpenGL ES backends),
+ * sharing [ViewportRenderer] for unified camera math, raycast picking, and calibrated 3D gizmos.
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -67,7 +63,7 @@ fun ViewportView(
 
     var filamentFailed by remember { mutableStateOf(false) }
 
-    // Keep shared ViewportRenderer state synchronized across both Filament and OpenGL ES 3.0 hosts
+    // Keep shared ViewportRenderer state synchronized for picking, camera, and gizmo math
     SideEffect {
         renderer.updateScene(scene)
         renderer.selectedNodeId = selectedNodeId
@@ -103,15 +99,22 @@ fun ViewportView(
         )
     }
 
-    val useFilament = settings.renderEngine == RenderEngine.FILAMENT &&
-        shadingMode == ShadingMode.PBR &&
-        interactionMode != InteractionMode.SCULPT &&
-        !filamentFailed
-
-    if (useFilament) {
+    if (filamentFailed) {
+        Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "3D Viewport unavailable on this device",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    } else {
         FilamentViewportHost(
             scene = scene,
             selectedNodeId = selectedNodeId,
+            shadingMode = shadingMode,
             interactionMode = interactionMode,
             gizmoTool = gizmoTool,
             showGrid = showGrid,
@@ -122,84 +125,7 @@ fun ViewportView(
             onFilamentUnavailable = { filamentFailed = true },
             modifier = modifier
         )
-    } else {
-        OpenGlViewportHost(
-            scene = scene,
-            selectedNodeId = selectedNodeId,
-            shadingMode = shadingMode,
-            interactionMode = interactionMode,
-            gizmoTool = gizmoTool,
-            showGrid = showGrid,
-            renderer = renderer,
-            settings = settings,
-            touchController = touchController,
-            modifier = modifier
-        )
     }
-}
-
-@SuppressLint("ClickableViewAccessibility")
-@Composable
-private fun OpenGlViewportHost(
-    scene: StudioScene,
-    selectedNodeId: String?,
-    shadingMode: ShadingMode,
-    interactionMode: InteractionMode,
-    gizmoTool: GizmoTool,
-    showGrid: Boolean,
-    renderer: ViewportRenderer,
-    settings: StudioSettings,
-    touchController: ViewportTouchController,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    val glSurfaceView = remember(context, renderer) {
-        GLSurfaceView(context).apply {
-            setEGLContextClientVersion(3)
-            setEGLConfigChooser(8, 8, 8, 8, 16, 0)
-            preserveEGLContextOnPause = true
-            setRenderer(renderer)
-            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            setOnTouchListener { _, event ->
-                touchController.onTouchEvent(event)
-            }
-        }
-    }
-
-    // Properly synchronize GLSurfaceView with Activity/Fragment lifecycle
-    DisposableEffect(lifecycleOwner, glSurfaceView) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> glSurfaceView.onResume()
-                Lifecycle.Event.ON_PAUSE -> glSurfaceView.onPause()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            glSurfaceView.onPause()
-        }
-    }
-
-    AndroidView(
-        factory = { glSurfaceView },
-        modifier = modifier,
-        update = {
-            renderer.updateScene(scene)
-            renderer.selectedNodeId = selectedNodeId
-            renderer.shadingMode = shadingMode
-            renderer.interactionMode = interactionMode
-            renderer.gizmoTool = gizmoTool
-            renderer.showGrid = showGrid
-            renderer.outlineColorHex = settings.outlineColorHex
-            renderer.outlineThickness = settings.outlineThickness
-            renderer.gizmoSensitivity = settings.gizmoSensitivity
-            renderer.orbitSensitivity = settings.orbitSensitivity
-        }
-    )
 }
 
 /**

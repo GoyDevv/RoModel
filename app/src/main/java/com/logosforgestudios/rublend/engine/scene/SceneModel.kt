@@ -25,8 +25,17 @@ enum class LightKind {
 }
 
 enum class RenderEngine {
-    FILAMENT,
-    OPENGL_ES3
+    FILAMENT_AUTO,
+    FILAMENT_VULKAN,
+    FILAMENT_OPENGL;
+
+    companion object {
+        @Deprecated("Use FILAMENT_AUTO", ReplaceWith("FILAMENT_AUTO"))
+        val FILAMENT: RenderEngine get() = FILAMENT_AUTO
+
+        @Deprecated("Use FILAMENT_OPENGL", ReplaceWith("FILAMENT_OPENGL"))
+        val OPENGL_ES3: RenderEngine get() = FILAMENT_OPENGL
+    }
 }
 
 enum class ToneMappingMode {
@@ -578,7 +587,7 @@ data class StudioSettings(
     val autosaveIntervalSec: Int = 120,
     val undoHistoryLimit: Int = 50,
     val setupComplete: Boolean = false,
-    val renderEngine: RenderEngine = RenderEngine.FILAMENT,
+    val renderEngine: RenderEngine = RenderEngine.FILAMENT_AUTO,
     val targetFps: Int = 0, // 0 = Unlimited (Max Display Refresh Rate)
     val gizmoSensitivity: Float = 1.0f,
     val orbitSensitivity: Float = 1.0f,

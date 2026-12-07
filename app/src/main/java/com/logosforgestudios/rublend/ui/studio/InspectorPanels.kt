@@ -140,8 +140,13 @@ fun InspectorPanel(
     viewModel: StudioViewModel,
     modifier: Modifier = Modifier
 ) {
-    val tabs = InspectorTab.entries
-    val selectedTabIndex = tabs.indexOf(state.activeTab).coerceAtLeast(0)
+    val tabs = remember { InspectorTab.entries.filter { it != InspectorTab.OUTLINER } }
+    val effectiveTab = if (state.activeTab == InspectorTab.OUTLINER) {
+        InspectorTab.TRANSFORM
+    } else {
+        state.activeTab
+    }
+    val selectedTabIndex = tabs.indexOf(effectiveTab).coerceAtLeast(0)
     val selectedNode = remember(state.scene.nodes, state.selectedNodeId, state.sceneVersion) {
         state.selectedNodeId?.let { id -> state.scene.findNode(id) }
     }
@@ -189,7 +194,7 @@ fun InspectorPanel(
             }
 
             AnimatedContent(
-                targetState = state.activeTab,
+                targetState = effectiveTab,
                 transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(110))) },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -543,6 +548,38 @@ private fun PostFxBadgeChip(
 }
 
 @Composable
+fun HierarchyExplorerPanel(
+    state: StudioUiState,
+    viewModel: StudioViewModel,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp
+    ) {
+        OutlinerTabContent(
+            nodes = state.scene.nodes,
+            selectedNodeId = state.selectedNodeId,
+            postProcess = state.scene.postProcess,
+            postProcessSelected = state.postProcessSelected,
+            onSelectPostProcess = { viewModel.selectPostProcess() },
+            onTogglePostProcessEnabled = { enabled ->
+                viewModel.updatePostProcess { it.copy(enabled = enabled) }
+            },
+            onSelectNode = { viewModel.selectNode(it) },
+            onToggleVisibility = { viewModel.toggleVisibility(it) },
+            onToggleLocked = { viewModel.toggleLock(it) },
+            onAddChild = { parentId, typeId -> viewModel.addChildPrimitive(parentId, typeId) },
+            onRenameNode = { nodeId, newName -> viewModel.renameNode(nodeId, newName) },
+            onReparentNode = { nodeId, newParentId -> viewModel.reparentNode(nodeId, newParentId) },
+            onDuplicateNode = { viewModel.duplicateNode(it) },
+            onDeleteNode = { viewModel.deleteNode(it) }
+        )
+    }
+}
+
+@Composable
 private fun OutlinerTabContent(
     nodes: List<SceneNode>,
     selectedNodeId: String?,
@@ -568,20 +605,27 @@ private fun OutlinerTabContent(
         buildHierarchyList(nodes, expandedMap, searchQuery)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
         // PINNED ABOVE EVERYTHING IN THE HIERARCHY: Google Filament Post-Processing
-        PinnedPostProcessCard(
-            postProcess = postProcess,
-            selected = postProcessSelected,
-            onSelect = onSelectPostProcess,
-            onToggleEnabled = onTogglePostProcessEnabled
-        )
+        Box(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 8.dp)) {
+            PinnedPostProcessCard(
+                postProcess = postProcess,
+                selected = postProcessSelected,
+                onSelect = onSelectPostProcess,
+                onToggleEnabled = onTogglePostProcessEnabled
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
 
         // Compact Search Filter Field
         OutlinedTextField(
@@ -673,6 +717,7 @@ private fun OutlinerTabContent(
                     onDelete = { onDeleteNode(node.id) }
                 )
             }
+        }
         }
     }
 

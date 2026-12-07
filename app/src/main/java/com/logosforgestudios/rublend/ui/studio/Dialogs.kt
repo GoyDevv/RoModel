@@ -776,48 +776,38 @@ fun SettingsDialog(
                             icon = Icons.Rounded.Memory,
                             modifier = Modifier.weight(1f)
                         ) {
+                            val engineOptions = listOf(
+                                RenderEngine.FILAMENT_AUTO to "Auto (Vulkan → GLES)",
+                                RenderEngine.FILAMENT_VULKAN to "Vulkan",
+                                RenderEngine.FILAMENT_OPENGL to "OpenGL ES 3.0"
+                            )
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                FilterChip(
-                                    selected = settings.renderEngine == RenderEngine.FILAMENT,
-                                    onClick = {
-                                        onSettingsChanged(settings.copy(renderEngine = RenderEngine.FILAMENT))
-                                    },
-                                    label = {
-                                        Text(
-                                            text = "Google Filament PBR",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                FilterChip(
-                                    selected = settings.renderEngine == RenderEngine.OPENGL_ES3,
-                                    onClick = {
-                                        onSettingsChanged(settings.copy(renderEngine = RenderEngine.OPENGL_ES3))
-                                    },
-                                    label = {
-                                        Text(
-                                            text = "OpenGL ES 3.0",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
+                                engineOptions.forEach { (engine, label) ->
+                                    FilterChip(
+                                        selected = settings.renderEngine == engine,
+                                        onClick = {
+                                            onSettingsChanged(settings.copy(renderEngine = engine))
+                                        },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        modifier = Modifier.height(32.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -1064,6 +1054,24 @@ fun SettingsDialog(
                                     onSettingsChanged(settings.copy(angleSnapDeg = it.roundToInt().toFloat()))
                                 }
                             )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Show Floor Grid",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Switch(
+                                    checked = settings.showGrid,
+                                    onCheckedChange = {
+                                        onSettingsChanged(settings.copy(showGrid = it))
+                                    }
+                                )
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

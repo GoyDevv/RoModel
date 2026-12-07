@@ -1,6 +1,5 @@
 package com.logosforgestudios.rublend.ui.studio
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -14,7 +13,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,28 +33,36 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GridOff
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,11 +82,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.logosforgestudios.rublend.engine.math.AABB
 import com.logosforgestudios.rublend.engine.math.Vec3
 import com.logosforgestudios.rublend.engine.render.ViewportRenderer
@@ -103,6 +110,7 @@ fun StudioScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showHierarchy by remember { mutableStateOf(true) }
 
     LaunchedEffect(settings) {
         viewModel.applySettings(settings)
@@ -166,7 +174,9 @@ fun StudioScreen(
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,
                 shadingMode = state.shadingMode,
+                showGrid = state.showGrid,
                 showTimeline = state.timelineExpanded,
+                showHierarchy = showHierarchy,
                 showInspector = state.inspectorExpanded,
                 onBackToHub = onBackToHub,
                 onUndo = { viewModel.undo() },
@@ -175,35 +185,62 @@ fun StudioScreen(
                 onOpenAddDialog = { showAddDialog = true },
                 onOpenExportDialog = { showExportDialog = true },
                 onSave = { viewModel.saveProject() },
+                onToggleGrid = { viewModel.toggleGrid() },
                 onOpenSettings = { showSettingsDialog = true },
                 onToggleTimeline = { viewModel.toggleTimeline() },
+                onToggleHierarchy = { showHierarchy = !showHierarchy },
                 onToggleInspector = { viewModel.toggleInspector() }
             )
 
-            // Main Workspace Row: Left Tool Rail | Center Viewport + Bottom Timeline | Right Inspector
+            // Main 3-Pane Workspace: Left Hierarchy | Center 3D Viewport | Right Properties
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                // Left Expressive M3 Tool Rail
-                StudioToolRail(
-                    gizmoTool = state.gizmoTool,
-                    interactionMode = state.interactionMode,
-                    showGrid = state.showGrid,
-                    onSelectGizmo = { viewModel.setGizmoTool(it) },
-                    onSelectMode = { viewModel.setInteractionMode(it) },
-                    onToggleGrid = { viewModel.toggleGrid() },
-                    onFrameCamera = onFrameCamera
-                )
+                // LEFT DOCKED HIERARCHY PANEL (236.dp wide, collapsible)
+                AnimatedVisibility(
+                    visible = showHierarchy,
+                    enter = slideInHorizontally(
+                        initialOffsetX = { -it },
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    ) + fadeIn(tween(150)),
+                    exit = slideOutHorizontally(
+                        targetOffsetX = { -it },
+                        animationSpec = tween(180, easing = FastOutSlowInEasing)
+                    ) + fadeOut(tween(140))
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .width(236.dp)
+                            .fillMaxHeight(),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 1.dp
+                    ) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            HierarchyExplorerPanel(
+                                state = state,
+                                viewModel = viewModel,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                            VerticalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            )
+                        }
+                    }
+                }
 
-                // Fixed-size 3D Viewport Host with GPU-composited sliding overlays
-                // Keeping ViewportView at a constant size prevents surface reallocation
-                // on every animation frame, delivering butter-smooth 60-120fps motion.
+                // CENTER 3D VIEWPORT
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .clipToBounds()
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                 ) {
                     ViewportView(
@@ -224,7 +261,7 @@ fun StudioScreen(
                         onSculptStrokeEnd = { viewModel.commitSculptStroke() }
                     )
 
-                    // Top-Left Floating Live Stats & Mode Pill
+                    // Top-Left Floating Mode Pill & Stats Chip
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -232,6 +269,11 @@ fun StudioScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ModeSelectorPill(
+                            mode = state.interactionMode,
+                            onSelectMode = { viewModel.setInteractionMode(it) }
+                        )
+
                         if (settings.showStatsOverlay) {
                             ViewportStatsChip(
                                 fps = state.renderFps,
@@ -239,21 +281,10 @@ fun StudioScreen(
                                 triangleCount = sceneStats.second
                             )
                         }
-
-                        AnimatedContent(
-                            targetState = state.interactionMode,
-                            transitionSpec = {
-                                (fadeIn(tween(160)) + slideInVertically { -it / 2 })
-                                    .togetherWith(fadeOut(tween(120)))
-                            },
-                            label = "modeBadge"
-                        ) { mode ->
-                            ModeHudBadge(mode = mode)
-                        }
                     }
 
                     // Top-Center Floating Status Toast Pill
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = !state.statusMessage.isNullOrBlank(),
                         enter = fadeIn(tween(160)) + slideInVertically { -it },
                         exit = fadeOut(tween(180)) + slideOutVertically { -it },
@@ -264,34 +295,62 @@ fun StudioScreen(
                         StatusToastPill(message = state.statusMessage.orEmpty())
                     }
 
-                    // Bottom-Center Contextual Edit-Mode Action Bar
-                    val editBarBottomPad by animateDpAsState(
+                    // Left-Edge Vertical Floating Tool Strip (Select, Move, Rotate, Scale, Snap)
+                    FloatingToolRail(
+                        gizmoTool = state.gizmoTool,
+                        snapToGrid = state.snapToGrid,
+                        onSelectGizmo = { viewModel.setGizmoTool(it) },
+                        onToggleSnap = {
+                            onSettingsChanged(settings.copy(snapToGrid = !state.snapToGrid))
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 10.dp)
+                    )
+
+                    // Right-Edge Vertical Floating Camera/View Strip (Frame, Reset 1:1, Grid, Post-FX)
+                    FloatingCameraStrip(
+                        showGrid = state.showGrid,
+                        postFxActive = state.postProcessSelected ||
+                            (state.inspectorExpanded && state.activeTab == InspectorTab.POST_FX),
+                        onFrameCamera = onFrameCamera,
+                        onResetCamera = { renderer.camera.reset() },
+                        onToggleGrid = { viewModel.toggleGrid() },
+                        onOpenPostFx = { viewModel.selectPostProcess() },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 10.dp)
+                    )
+
+                    // Bottom-Center Floating Quick-Action Bar
+                    val actionBarBottomPad by animateDpAsState(
                         targetValue = if (state.timelineExpanded) 160.dp else 12.dp,
                         animationSpec = tween(180, easing = FastOutSlowInEasing),
-                        label = "editBarBottomPad"
+                        label = "actionBarBottomPad"
                     )
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isEditMode,
-                        enter = fadeIn(tween(180)) + slideInVertically(
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        ) { it },
-                        exit = fadeOut(tween(150)) + slideOutVertically { it },
+                    Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = editBarBottomPad, start = 12.dp, end = 12.dp)
+                            .padding(bottom = actionBarBottomPad, start = 12.dp, end = 12.dp)
                     ) {
-                        EditModeActionBar(
-                            interactionMode = state.interactionMode,
-                            onSelectSubMode = { viewModel.setInteractionMode(it) },
-                            onMeshOp = { op -> viewModel.runMeshOp(op) }
-                        )
+                        if (isEditMode) {
+                            EditModeActionBar(
+                                interactionMode = state.interactionMode,
+                                onSelectSubMode = { viewModel.setInteractionMode(it) },
+                                onMeshOp = { op -> viewModel.runMeshOp(op) }
+                            )
+                        } else {
+                            ObjectQuickActionBar(
+                                hasSelection = state.selectedNodeId != null,
+                                onDelete = { viewModel.deleteSelected() },
+                                onAdd = { showAddDialog = true },
+                                onDuplicate = { viewModel.duplicateSelected() }
+                            )
+                        }
                     }
 
                     // Bottom Sliding Timeline Drawer (GPU-composited translationY + alpha)
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = state.timelineExpanded,
                         enter = slideInVertically(
                             initialOffsetY = { it },
@@ -327,43 +386,41 @@ fun StudioScreen(
                             }
                         }
                     }
+                }
 
-                    // Right Sliding Inspector Drawer (GPU-composited translationX + alpha)
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = state.inspectorExpanded,
-                        enter = slideInHorizontally(
-                            initialOffsetX = { it },
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        ) + fadeIn(tween(150)),
-                        exit = slideOutHorizontally(
-                            targetOffsetX = { it },
-                            animationSpec = tween(180, easing = FastOutSlowInEasing)
-                        ) + fadeOut(tween(140)),
+                // RIGHT DOCKED PROPERTIES PANEL (280.dp wide, collapsible)
+                AnimatedVisibility(
+                    visible = state.inspectorExpanded,
+                    enter = slideInHorizontally(
+                        initialOffsetX = { it },
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    ) + fadeIn(tween(150)),
+                    exit = slideOutHorizontally(
+                        targetOffsetX = { it },
+                        animationSpec = tween(180, easing = FastOutSlowInEasing)
+                    ) + fadeOut(tween(140))
+                ) {
+                    Surface(
                         modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .width(292.dp)
-                            .fillMaxHeight()
+                            .width(280.dp)
+                            .fillMaxHeight(),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 1.dp
                     ) {
-                        Surface(
-                            modifier = Modifier.fillMaxSize(),
-                            shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            tonalElevation = 2.dp,
-                            shadowElevation = 8.dp
-                        ) {
-                            Row(modifier = Modifier.fillMaxSize()) {
-                                VerticalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                                )
-                                InspectorPanel(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            VerticalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            )
+                            InspectorPanel(
+                                state = state,
+                                viewModel = viewModel,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
                         }
                     }
                 }
@@ -404,7 +461,12 @@ fun StudioScreen(
     if (showSettingsDialog) {
         SettingsDialog(
             settings = settings,
-            onSettingsChanged = onSettingsChanged,
+            onSettingsChanged = { updated ->
+                onSettingsChanged(updated)
+                if (updated.showGrid != state.showGrid) {
+                    viewModel.toggleGrid()
+                }
+            },
             onDismiss = { showSettingsDialog = false }
         )
     }
@@ -416,7 +478,9 @@ private fun StudioTopBar(
     canUndo: Boolean,
     canRedo: Boolean,
     shadingMode: ShadingMode,
+    showGrid: Boolean,
     showTimeline: Boolean,
+    showHierarchy: Boolean,
     showInspector: Boolean,
     onBackToHub: () -> Unit,
     onUndo: () -> Unit,
@@ -425,8 +489,10 @@ private fun StudioTopBar(
     onOpenAddDialog: () -> Unit,
     onOpenExportDialog: () -> Unit,
     onSave: () -> Unit,
+    onToggleGrid: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleTimeline: () -> Unit,
+    onToggleHierarchy: () -> Unit,
     onToggleInspector: () -> Unit
 ) {
     Surface(
@@ -525,7 +591,7 @@ private fun StudioTopBar(
                     onSelect = onSelectShading
                 )
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
                 // + Add Tonal Button
                 FilledTonalButton(
@@ -607,6 +673,14 @@ private fun StudioTopBar(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
+                // Grid Toggle
+                TopBarToggleIcon(
+                    icon = if (showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
+                    contentDescription = "Toggle Grid",
+                    active = showGrid,
+                    onClick = onToggleGrid
+                )
+
                 // Studio Settings
                 IconButton(
                     onClick = onOpenSettings,
@@ -631,10 +705,18 @@ private fun StudioTopBar(
                     onClick = onToggleTimeline
                 )
 
-                // Inspector Toggle
+                // Hierarchy Toggle (left)
+                TopBarToggleIcon(
+                    icon = Icons.Rounded.AccountTree,
+                    contentDescription = "Toggle Hierarchy",
+                    active = showHierarchy,
+                    onClick = onToggleHierarchy
+                )
+
+                // Properties Toggle (right)
                 TopBarToggleIcon(
                     icon = Icons.Rounded.Tune,
-                    contentDescription = "Toggle Inspector",
+                    contentDescription = "Toggle Properties",
                     active = showInspector,
                     onClick = onToggleInspector
                 )
@@ -752,194 +834,330 @@ private fun ShadingSegmentedPills(
     }
 }
 
-private data class ToolRailItem(
-    val label: String,
-    val icon: ImageVector
-)
-
 @Composable
-private fun StudioToolRail(
-    gizmoTool: GizmoTool,
-    interactionMode: InteractionMode,
-    showGrid: Boolean,
-    onSelectGizmo: (GizmoTool) -> Unit,
-    onSelectMode: (InteractionMode) -> Unit,
-    onToggleGrid: () -> Unit,
-    onFrameCamera: () -> Unit
+private fun ModeSelectorPill(
+    mode: InteractionMode,
+    onSelectMode: (InteractionMode) -> Unit
 ) {
-    val isEditMode = interactionMode == InteractionMode.EDIT_VERTEX ||
-        interactionMode == InteractionMode.EDIT_EDGE ||
-        interactionMode == InteractionMode.EDIT_FACE
+    var expanded by remember { mutableStateOf(false) }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .width(64.dp)
-            .fillMaxHeight()
-    ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+    val (label, icon) = when (mode) {
+        InteractionMode.OBJECT -> "Object" to Icons.Rounded.ViewInAr
+        InteractionMode.EDIT_VERTEX,
+        InteractionMode.EDIT_EDGE,
+        InteractionMode.EDIT_FACE -> "Edit" to Icons.Rounded.Edit
+        InteractionMode.SCULPT -> "Sculpt" to Icons.Rounded.Brush
+        InteractionMode.POSE -> "Pose" to Icons.Rounded.AccessibilityNew
+    }
+
+    Box {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.90f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                // Gizmo Tools Section
-                RailSectionLabel("TOOLS")
-
-                RailActionButton(
-                    item = ToolRailItem("Select", Icons.Rounded.NearMe),
-                    selected = gizmoTool == GizmoTool.SELECT,
-                    useSecondaryAccent = false,
-                    onClick = { onSelectGizmo(GizmoTool.SELECT) }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(14.dp)
                 )
-                RailActionButton(
-                    item = ToolRailItem("Move", Icons.Rounded.OpenWith),
-                    selected = gizmoTool == GizmoTool.MOVE,
-                    useSecondaryAccent = false,
-                    onClick = { onSelectGizmo(GizmoTool.MOVE) }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
-                RailActionButton(
-                    item = ToolRailItem("Rotate", Icons.Rounded.Autorenew),
-                    selected = gizmoTool == GizmoTool.ROTATE,
-                    useSecondaryAccent = false,
-                    onClick = { onSelectGizmo(GizmoTool.ROTATE) }
-                )
-                RailActionButton(
-                    item = ToolRailItem("Scale", Icons.Rounded.OpenInFull),
-                    selected = gizmoTool == GizmoTool.SCALE,
-                    useSecondaryAccent = false,
-                    onClick = { onSelectGizmo(GizmoTool.SCALE) }
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 8.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                )
-
-                // Interaction Mode Switcher
-                RailSectionLabel("MODE")
-
-                RailActionButton(
-                    item = ToolRailItem("Object", Icons.Rounded.ViewInAr),
-                    selected = interactionMode == InteractionMode.OBJECT,
-                    useSecondaryAccent = true,
-                    onClick = { onSelectMode(InteractionMode.OBJECT) }
-                )
-                RailActionButton(
-                    item = ToolRailItem("Edit", Icons.Rounded.Edit),
-                    selected = isEditMode,
-                    useSecondaryAccent = true,
-                    onClick = {
-                        if (!isEditMode) {
-                            onSelectMode(InteractionMode.EDIT_FACE)
-                        }
-                    }
-                )
-                RailActionButton(
-                    item = ToolRailItem("Sculpt", Icons.Rounded.Brush),
-                    selected = interactionMode == InteractionMode.SCULPT,
-                    useSecondaryAccent = true,
-                    onClick = { onSelectMode(InteractionMode.SCULPT) }
-                )
-                RailActionButton(
-                    item = ToolRailItem("Pose", Icons.Rounded.AccessibilityNew),
-                    selected = interactionMode == InteractionMode.POSE,
-                    useSecondaryAccent = true,
-                    onClick = { onSelectMode(InteractionMode.POSE) }
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 8.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                )
-
-                // Viewport Helpers: Grid & Frame Camera
-                RailActionButton(
-                    item = ToolRailItem("Grid", if (showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff),
-                    selected = showGrid,
-                    useSecondaryAccent = false,
-                    onClick = onToggleGrid
-                )
-                RailActionButton(
-                    item = ToolRailItem("Frame", Icons.Rounded.CenterFocusStrong),
-                    selected = false,
-                    useSecondaryAccent = false,
-                    onClick = onFrameCamera
+                Icon(
+                    imageVector = Icons.Rounded.ArrowDropDown,
+                    contentDescription = "Switch Mode",
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(16.dp)
                 )
             }
+        }
 
-            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            val modes = listOf(
+                Triple(InteractionMode.OBJECT, "Object", Icons.Rounded.ViewInAr),
+                Triple(InteractionMode.EDIT_FACE, "Edit", Icons.Rounded.Edit),
+                Triple(InteractionMode.SCULPT, "Sculpt", Icons.Rounded.Brush),
+                Triple(InteractionMode.POSE, "Pose", Icons.Rounded.AccessibilityNew)
+            )
+            modes.forEach { (targetMode, title, itemIcon) ->
+                val isSelected = when (targetMode) {
+                    InteractionMode.EDIT_FACE -> mode == InteractionMode.EDIT_VERTEX ||
+                        mode == InteractionMode.EDIT_EDGE ||
+                        mode == InteractionMode.EDIT_FACE
+                    else -> mode == targetMode
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = itemIcon,
+                            contentDescription = null,
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectMode(targetMode)
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun RailSectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-        modifier = Modifier.padding(vertical = 2.dp)
-    )
+private fun FloatingToolRail(
+    gizmoTool: GizmoTool,
+    snapToGrid: Boolean,
+    onSelectGizmo: (GizmoTool) -> Unit,
+    onToggleSnap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier.padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            FloatingRailIconButton(
+                icon = Icons.Rounded.NearMe,
+                contentDescription = "Select",
+                selected = gizmoTool == GizmoTool.SELECT,
+                onClick = { onSelectGizmo(GizmoTool.SELECT) }
+            )
+            FloatingRailIconButton(
+                icon = Icons.Rounded.OpenWith,
+                contentDescription = "Move",
+                selected = gizmoTool == GizmoTool.MOVE,
+                onClick = { onSelectGizmo(GizmoTool.MOVE) }
+            )
+            FloatingRailIconButton(
+                icon = Icons.Rounded.Autorenew,
+                contentDescription = "Rotate",
+                selected = gizmoTool == GizmoTool.ROTATE,
+                onClick = { onSelectGizmo(GizmoTool.ROTATE) }
+            )
+            FloatingRailIconButton(
+                icon = Icons.Rounded.OpenInFull,
+                contentDescription = "Scale",
+                selected = gizmoTool == GizmoTool.SCALE,
+                onClick = { onSelectGizmo(GizmoTool.SCALE) }
+            )
+            HorizontalDivider(
+                modifier = Modifier
+                    .width(24.dp)
+                    .padding(vertical = 2.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+            FloatingRailIconButton(
+                icon = Icons.Rounded.GpsFixed,
+                contentDescription = "Snap to Grid",
+                selected = snapToGrid,
+                useSecondaryAccent = true,
+                onClick = onToggleSnap
+            )
+        }
+    }
 }
 
 @Composable
-private fun RailActionButton(
-    item: ToolRailItem,
+private fun FloatingCameraStrip(
+    showGrid: Boolean,
+    postFxActive: Boolean,
+    onFrameCamera: () -> Unit,
+    onResetCamera: () -> Unit,
+    onToggleGrid: () -> Unit,
+    onOpenPostFx: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier.padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            FloatingRailIconButton(
+                icon = Icons.Rounded.CenterFocusStrong,
+                contentDescription = "Frame Selected",
+                selected = false,
+                onClick = onFrameCamera
+            )
+            FloatingRailIconButton(
+                icon = Icons.Rounded.RestartAlt,
+                contentDescription = "Reset Camera (1:1)",
+                selected = false,
+                onClick = onResetCamera
+            )
+            FloatingRailIconButton(
+                icon = if (showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
+                contentDescription = "Toggle Grid",
+                selected = showGrid,
+                onClick = onToggleGrid
+            )
+            FloatingRailIconButton(
+                icon = Icons.Rounded.AutoAwesome,
+                contentDescription = "Post-FX",
+                selected = postFxActive,
+                useSecondaryAccent = true,
+                onClick = onOpenPostFx
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingRailIconButton(
+    icon: ImageVector,
+    contentDescription: String,
     selected: Boolean,
-    useSecondaryAccent: Boolean,
+    useSecondaryAccent: Boolean = false,
     onClick: () -> Unit
 ) {
     val activeBg = if (useSecondaryAccent) {
-        MaterialTheme.colorScheme.secondaryContainer
+        MaterialTheme.colorScheme.tertiaryContainer
     } else {
         MaterialTheme.colorScheme.primaryContainer
     }
     val activeFg = if (useSecondaryAccent) {
-        MaterialTheme.colorScheme.onSecondaryContainer
+        MaterialTheme.colorScheme.onTertiaryContainer
     } else {
         MaterialTheme.colorScheme.onPrimaryContainer
     }
 
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) activeBg else MaterialTheme.colorScheme.surfaceContainerLow,
-        label = "railBg"
+    val bg by animateColorAsState(
+        targetValue = if (selected) activeBg else Color.Transparent,
+        label = "floatingRailBg"
     )
-    val contentColor by animateColorAsState(
+    val fg by animateColorAsState(
         targetValue = if (selected) activeFg else MaterialTheme.colorScheme.onSurfaceVariant,
-        label = "railFg"
+        label = "floatingRailFg"
     )
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(containerColor)
-            .clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        modifier = Modifier.size(34.dp)
     ) {
-        Icon(
-            imageVector = item.icon,
-            contentDescription = item.label,
-            tint = contentColor,
-            modifier = Modifier.size(19.dp)
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = item.label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Clip
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = fg,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ObjectQuickActionBar(
+    hasSelection: Boolean,
+    onDelete: () -> Unit,
+    onAdd: () -> Unit,
+    onDuplicate: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+        tonalElevation = 6.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onDelete,
+                enabled = hasSelection,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Delete,
+                    contentDescription = "Delete Selected",
+                    tint = if (hasSelection) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    },
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Surface(
+                onClick = onAdd,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add Object",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onDuplicate,
+                enabled = hasSelection,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Duplicate Selected",
+                    tint = if (hasSelection) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    },
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
     }
 }
 
@@ -992,32 +1210,6 @@ private fun ViewportStatsChip(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-    }
-}
-
-@Composable
-private fun ModeHudBadge(mode: InteractionMode) {
-    val label = when (mode) {
-        InteractionMode.OBJECT -> "Object Mode"
-        InteractionMode.EDIT_VERTEX -> "Edit • Vertex"
-        InteractionMode.EDIT_EDGE -> "Edit • Edge"
-        InteractionMode.EDIT_FACE -> "Edit • Face"
-        InteractionMode.SCULPT -> "Sculpt Mode"
-        InteractionMode.POSE -> "Pose Mode"
-    }
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
     }
 }
 

@@ -113,6 +113,170 @@ object PrimitiveGenerator {
         return b.build()
     }
 
+    fun createBeveledBox(
+        width: Float,
+        height: Float,
+        depth: Float,
+        bevel: Float = 0.025f
+    ): MeshData {
+        val hx = width * 0.5f
+        val hy = height * 0.5f
+        val hz = depth * 0.5f
+        val r = min(bevel, min(hx, min(hy, hz)) * 0.45f)
+        if (r <= 1e-5f) return createBox(width, height, depth)
+
+        val ix = hx - r
+        val iy = hy - r
+        val iz = hz - r
+
+        // 2-step bevel on each side + 1 flat center span = 5 intervals (6 grid lines per axis)
+        fun axisGrid(h: Float, ih: Float): FloatArray = floatArrayOf(
+            -h,
+            -ih - (h - ih) * 0.5f,
+            -ih,
+            ih,
+            ih + (h - ih) * 0.5f,
+            h
+        )
+
+        val gx = axisGrid(hx, ix)
+        val gy = axisGrid(hy, iy)
+        val gz = axisGrid(hz, iz)
+        val steps = gx.size // 6
+        val b = MeshBuilder(6 * steps * steps, 6 * (steps - 1) * (steps - 1) * 6)
+
+        fun addBeveledFace(
+            fixedAxis: Int, // 0=X, 1=Y, 2=Z
+            fixedSign: Float,
+            uAxis: Int,
+            uSign: Float,
+            vAxis: Int,
+            vSign: Float
+        ) {
+            val baseIdx = b.vertexCount
+            val grids = arrayOf(gx, gy, gz)
+            val fixedVal = grids[fixedAxis][if (fixedSign > 0f) steps - 1 else 0]
+            val p = FloatArray(3)
+            for (iv in 0 until steps) {
+                val vRaw = grids[vAxis][if (vSign > 0f) iv else steps - 1 - iv]
+                val vTex = iv.toFloat() / (steps - 1)
+                for (iu in 0 until steps) {
+                    val uRaw = grids[uAxis][if (uSign > 0f) iu else steps - 1 - iu]
+                    val uTex = iu.toFloat() / (steps - 1)
+                    p[fixedAxis] = fixedVal
+                    p[uAxis] = uRaw
+                    p[vAxis] = vRaw
+
+                    val cx = p[0].coerceIn(-ix, ix)
+                    val cy = p[1].coerceIn(-iy, iy)
+                    val cz = p[2].coerceIn(-iz, iz)
+                    val dx = p[0] - cx
+                    val dy = p[1] - cy
+                    val dz = p[2] - cz
+                    val len = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-6f)
+                    val nx = dx / len
+                    val ny = dy / len
+                    val nz = dz / len
+                    b.addVertex(
+                        cx + nx * r,
+                        cy + ny * r,
+                        cz + nz * r,
+                        nx,
+                        ny,
+                        nz,
+                        uTex,
+                        vTex
+                    )
+                }
+            }
+            for (iv in 0 until steps - 1) {
+                for (iu in 0 until steps - 1) {
+                    val i0 = baseIdx + iv * steps + iu
+                    val i1 = i0 + 1
+                    val i2 = i0 + steps + 1
+                    val i3 = i0 + steps
+                    b.addQuad(i0, i1, i2, i3)
+                }
+            }
+        }
+
+        // +Z (u=+X, v=+Y), -Z (u=-X, v=+Y)
+        addBeveledFace(2, 1f, 0, 1f, 1, 1f)
+        addBeveledFace(2, -1f, 0, -1f, 1, 1f)
+        // +X (u=-Z, v=+Y), -X (u=+Z, v=+Y)
+        addBeveledFace(0, 1f, 2, -1f, 1, 1f)
+        addBeveledFace(0, -1f, 2, 1f, 1, 1f)
+        // +Y (u=+X, v=-Z), -Y (u=+X, v=+Z)
+        addBeveledFace(1, 1f, 0, 1f, 2, -1f)
+        addBeveledFace(1, -1f, 0, 1f, 2, 1f)
+
+        return b.build()
+    }
+
+    fun createR6HeadMesh(
+        diameter: Float = 1.2f * 0.35f,
+        height: Float = 1.2f * 0.35f,
+        segments: Int = 20
+    ): MeshData {
+        val segs = max(8, segments)
+        val radius = diameter * 0.5f
+        val halfH = height * 0.5f
+        val bevel = min(radius * 0.32f, halfH * 0.45f)
+        val innerR = radius - bevel
+        val cylHalfH = halfH - bevel
+        val bevelRings = 4
+
+        // Profile rings from top (+Y) to bottom (-Y): (y, ringRadius, ny, nr)
+        val profile = ArrayList<FloatArray>(bevelRings * 2 + 4)
+        // Top center
+        profile.add(floatArrayOf(halfH, 0f, 1f, 0f))
+        // Top bevel: phi from 0 to pi/2
+        for (i in 0..bevelRings) {
+            val phi = (i.toFloat() / bevelRings) * (PI.toFloat() * 0.5f)
+            val sinPhi = sin(phi)
+            val cosPhi = cos(phi)
+            profile.add(floatArrayOf(cylHalfH + bevel * cosPhi, innerR + bevel * sinPhi, cosPhi, sinPhi))
+        }
+        // Bottom bevel: phi from pi/2 to pi
+        for (i in 0..bevelRings) {
+            val phi = (PI.toFloat() * 0.5f) + (i.toFloat() / bevelRings) * (PI.toFloat() * 0.5f)
+            val sinPhi = sin(phi)
+            val cosPhi = cos(phi)
+            profile.add(floatArrayOf(-cylHalfH + bevel * cosPhi, innerR + bevel * sinPhi, cosPhi, sinPhi))
+        }
+        // Bottom center
+        profile.add(floatArrayOf(-halfH, 0f, -1f, 0f))
+
+        val b = MeshBuilder(profile.size * (segs + 1), (profile.size - 1) * segs * 6)
+        for (ring in profile) {
+            val y = ring[0]
+            val ringR = ring[1]
+            val ny = ring[2]
+            val nr = ring[3]
+            val v = (y + halfH) / max(height, 1e-6f)
+            for (s in 0..segs) {
+                val u = s.toFloat() / segs
+                val theta = u * TWO_PI
+                val ct = cos(theta)
+                val st = sin(theta)
+                b.addVertex(ringR * ct, y, ringR * st, nr * ct, ny, nr * st, u, v)
+            }
+        }
+
+        val stride = segs + 1
+        for (r in 0 until profile.size - 1) {
+            for (s in 0 until segs) {
+                val a = r * stride + s
+                val bIdx = a + 1
+                val c = (r + 1) * stride + s
+                val d = c + 1
+                if (r != 0) b.addTriangle(a, bIdx, c)
+                if (r != profile.size - 2) b.addTriangle(bIdx, d, c)
+            }
+        }
+        return b.build()
+    }
+
     fun createUVSphere(radius: Float = 0.5f, segments: Int = 24, rings: Int = 16): MeshData {
         val segs = max(3, segments)
         val rgs = max(2, rings)
@@ -1099,31 +1263,31 @@ object PrimitiveGenerator {
 
     private fun skinMaterial(name: String): MaterialData = MaterialData(
         name = name,
-        baseColor = floatArrayOf(0.95f, 0.78f, 0.58f, 1.0f),
-        roughness = 0.65f,
+        baseColor = floatArrayOf(0.910f, 0.769f, 0.604f, 1.0f), // #E8C49A
+        roughness = 0.62f,
         metallic = 0.0f
     )
 
     private fun torsoMaterial(name: String): MaterialData = MaterialData(
         name = name,
-        baseColor = floatArrayOf(0.18f, 0.45f, 0.82f, 1.0f),
-        roughness = 0.55f,
-        metallic = 0.0f
+        baseColor = floatArrayOf(0.106f, 0.420f, 0.710f, 1.0f), // #1B6BB5
+        roughness = 0.52f,
+        metallic = 0.05f
     )
 
     private fun legMaterial(name: String): MaterialData = MaterialData(
         name = name,
-        baseColor = floatArrayOf(0.24f, 0.28f, 0.34f, 1.0f),
-        roughness = 0.60f,
-        metallic = 0.0f
+        baseColor = floatArrayOf(0.176f, 0.231f, 0.306f, 1.0f), // #2D3B4E
+        roughness = 0.58f,
+        metallic = 0.05f
     )
 
     /**
      * Generates a full articulated R6 character hierarchy (root container + 7 bones + 6 body-part meshes)
-     * with standard RuStudio joint/part naming and per-vertex skin weights.
+     * with classic proportions (stud = 0.35m, feet at y = 0) and per-vertex skin weights.
      */
     fun createR6RigNodes(rigName: String = "R6Rig"): List<SceneNode> {
-        val stud = 0.35f // 1 stud = 0.35 studio meters (~1.75m tall character)
+        val stud = 0.35f // 1 stud = 0.35m (~1.75m tall character)
         val nodes = ArrayList<SceneNode>(14)
 
         val rootContainerId = UUID.randomUUID().toString()
@@ -1174,7 +1338,7 @@ object PrimitiveGenerator {
             localOffset: Vec3,
             material: MaterialData
         ) {
-            val rawMesh = createBox(sizeStuds.x * stud, sizeStuds.y * stud, sizeStuds.z * stud)
+            val rawMesh = createBeveledBox(sizeStuds.x * stud, sizeStuds.y * stud, sizeStuds.z * stud, bevel = 0.018f)
             val weighted = bindMeshToBone(rawMesh, boneId)
             nodes.add(
                 SceneNode(
@@ -1221,7 +1385,10 @@ object PrimitiveGenerator {
             tailOffset = Vec3(0f, 1.2f * stud, 0f),
             jointName = "Neck"
         )
-        val headMesh = bindMeshToBone(createUVSphere(radius = 0.62f * stud, segments = 20, rings = 14), headBoneId)
+        val headMesh = bindMeshToBone(
+            createR6HeadMesh(diameter = 1.2f * stud, height = 1.2f * stud, segments = 20),
+            headBoneId
+        )
         nodes.add(
             SceneNode(
                 id = UUID.randomUUID().toString(),
@@ -1235,16 +1402,6 @@ object PrimitiveGenerator {
             )
         )
 
-        val leftArmBoneId = addBone(
-            name = "LeftArm_Bone",
-            parentId = torsoBoneId,
-            pos = Vec3(-1.5f * stud, 0.5f * stud, 0f),
-            length = 2.0f * stud,
-            tailOffset = Vec3(0f, -1.5f * stud, 0f),
-            jointName = "Left Shoulder"
-        )
-        addPartMesh("Left Arm", leftArmBoneId, Vec3(1f, 2f, 1f), Vec3(0f, -0.5f * stud, 0f), skinMaterial("R6_LeftArm"))
-
         val rightArmBoneId = addBone(
             name = "RightArm_Bone",
             parentId = torsoBoneId,
@@ -1253,17 +1410,17 @@ object PrimitiveGenerator {
             tailOffset = Vec3(0f, -1.5f * stud, 0f),
             jointName = "Right Shoulder"
         )
-        addPartMesh("Right Arm", rightArmBoneId, Vec3(1f, 2f, 1f), Vec3(0f, -0.5f * stud, 0f), skinMaterial("R6_RightArm"))
+        addPartMesh("RightArm", rightArmBoneId, Vec3(1f, 2f, 1f), Vec3(0f, -0.5f * stud, 0f), skinMaterial("R6_RightArm"))
 
-        val leftLegBoneId = addBone(
-            name = "LeftLeg_Bone",
+        val leftArmBoneId = addBone(
+            name = "LeftArm_Bone",
             parentId = torsoBoneId,
-            pos = Vec3(-0.5f * stud, -1.0f * stud, 0f),
+            pos = Vec3(-1.5f * stud, 0.5f * stud, 0f),
             length = 2.0f * stud,
-            tailOffset = Vec3(0f, -2.0f * stud, 0f),
-            jointName = "Left Hip"
+            tailOffset = Vec3(0f, -1.5f * stud, 0f),
+            jointName = "Left Shoulder"
         )
-        addPartMesh("Left Leg", leftLegBoneId, Vec3(1f, 2f, 1f), Vec3(0f, -1.0f * stud, 0f), legMaterial("R6_LeftLeg"))
+        addPartMesh("LeftArm", leftArmBoneId, Vec3(1f, 2f, 1f), Vec3(0f, -0.5f * stud, 0f), skinMaterial("R6_LeftArm"))
 
         val rightLegBoneId = addBone(
             name = "RightLeg_Bone",
@@ -1273,14 +1430,24 @@ object PrimitiveGenerator {
             tailOffset = Vec3(0f, -2.0f * stud, 0f),
             jointName = "Right Hip"
         )
-        addPartMesh("Right Leg", rightLegBoneId, Vec3(1f, 2f, 1f), Vec3(0f, -1.0f * stud, 0f), legMaterial("R6_RightLeg"))
+        addPartMesh("RightLeg", rightLegBoneId, Vec3(1f, 2f, 1f), Vec3(0f, -1.0f * stud, 0f), legMaterial("R6_RightLeg"))
+
+        val leftLegBoneId = addBone(
+            name = "LeftLeg_Bone",
+            parentId = torsoBoneId,
+            pos = Vec3(-0.5f * stud, -1.0f * stud, 0f),
+            length = 2.0f * stud,
+            tailOffset = Vec3(0f, -2.0f * stud, 0f),
+            jointName = "Left Hip"
+        )
+        addPartMesh("LeftLeg", leftLegBoneId, Vec3(1f, 2f, 1f), Vec3(0f, -1.0f * stud, 0f), legMaterial("R6_LeftLeg"))
 
         return nodes
     }
 
     /**
      * Generates a full articulated 15-part R15 character hierarchy (root container + 16 bones + 15 body-part meshes)
-     * with standard RuStudio R15 Motor6D joint/part naming and per-vertex skin weights.
+     * with flush anatomical joints, feet resting cleanly at y = 0, and per-vertex skin weights.
      */
     fun createR15RigNodes(rigName: String = "R15Rig"): List<SceneNode> {
         val stud = 0.35f
@@ -1335,12 +1502,12 @@ object PrimitiveGenerator {
             sizeStuds: Vec3,
             offsetStuds: Vec3,
             material: MaterialData,
-            useSphere: Boolean = false
+            useR6Head: Boolean = false
         ) {
-            val raw = if (useSphere) {
-                createUVSphere(radius = sizeStuds.x * 0.5f * stud, segments = 20, rings = 14)
+            val raw = if (useR6Head) {
+                createR6HeadMesh(diameter = sizeStuds.x * stud, height = sizeStuds.y * stud, segments = 20)
             } else {
-                createBox(sizeStuds.x * stud, sizeStuds.y * stud, sizeStuds.z * stud)
+                createBeveledBox(sizeStuds.x * stud, sizeStuds.y * stud, sizeStuds.z * stud, bevel = 0.015f)
             }
             val weighted = bindMeshToBone(raw, boneId)
             nodes.add(
@@ -1361,56 +1528,56 @@ object PrimitiveGenerator {
             )
         }
 
-        val hrpId = addBone("HumanoidRootPart", rootContainerId, Vec3(0f, 2.35f, 0f), 0.7f, Vec3(0f, 1f, 0f), "Root")
+        val hrpId = addBone("HumanoidRootPart", rootContainerId, Vec3(0f, 2.36f, 0f), 0.64f, Vec3(0f, 1f, 0f), "Root")
 
-        // Spine
-        val lowerTorsoId = addBone("LowerTorso_Bone", hrpId, Vec3(0f, 0f, 0f), 0.65f, Vec3(0f, 1f, 0f), "Root")
-        addPart("LowerTorso", lowerTorsoId, Vec3(1.9f, 0.65f, 1.0f), Vec3(0f, 0.25f, 0f), torsoMaterial("R15_LowerTorso"))
+        // Spine (LowerTorso [2.36..3.00], UpperTorso [3.00..4.40], Head [4.40..5.60])
+        val lowerTorsoId = addBone("LowerTorso_Bone", hrpId, Vec3(0f, 0f, 0f), 0.64f, Vec3(0f, 1f, 0f), "Root")
+        addPart("LowerTorso", lowerTorsoId, Vec3(1.90f, 0.64f, 1.00f), Vec3(0f, 0.32f, 0f), torsoMaterial("R15_LowerTorso"))
 
-        val upperTorsoId = addBone("UpperTorso_Bone", lowerTorsoId, Vec3(0f, 0.58f, 0f), 1.45f, Vec3(0f, 1f, 0f), "Waist")
-        addPart("UpperTorso", upperTorsoId, Vec3(2.0f, 1.45f, 1.05f), Vec3(0f, 0.72f, 0f), torsoMaterial("R15_UpperTorso"))
+        val upperTorsoId = addBone("UpperTorso_Bone", lowerTorsoId, Vec3(0f, 0.64f, 0f), 1.40f, Vec3(0f, 1f, 0f), "Waist")
+        addPart("UpperTorso", upperTorsoId, Vec3(2.00f, 1.40f, 1.05f), Vec3(0f, 0.70f, 0f), torsoMaterial("R15_UpperTorso"))
 
-        val headId = addBone("Head_Bone", upperTorsoId, Vec3(0f, 1.45f, 0f), 1.2f, Vec3(0f, 1f, 0f), "Neck")
-        addPart("Head", headId, Vec3(1.22f, 1.22f, 1.22f), Vec3(0f, 0.62f, 0f), skinMaterial("R15_Head"), useSphere = true)
+        val headId = addBone("Head_Bone", upperTorsoId, Vec3(0f, 1.40f, 0f), 1.20f, Vec3(0f, 1f, 0f), "Neck")
+        addPart("Head", headId, Vec3(1.20f, 1.20f, 1.20f), Vec3(0f, 0.60f, 0f), skinMaterial("R15_Head"), useR6Head = true)
 
-        // Left Arm chain
-        val lUpperArmId = addBone("LeftUpperArm_Bone", upperTorsoId, Vec3(-1.45f, 1.25f, 0f), 0.95f, Vec3(0f, -1f, 0f), "LeftShoulder")
-        addPart("LeftUpperArm", lUpperArmId, Vec3(0.88f, 0.95f, 0.88f), Vec3(0f, -0.45f, 0f), torsoMaterial("R15_LeftUpperArm"))
+        // Left Arm chain (Shoulder at top of UpperTorso, flush elbow & wrist)
+        val lUpperArmId = addBone("LeftUpperArm_Bone", upperTorsoId, Vec3(-1.44f, 1.40f, 0f), 0.94f, Vec3(0f, -1f, 0f), "LeftShoulder")
+        addPart("LeftUpperArm", lUpperArmId, Vec3(0.88f, 0.94f, 0.88f), Vec3(0f, -0.47f, 0f), torsoMaterial("R15_LeftUpperArm"))
 
-        val lLowerArmId = addBone("LeftLowerArm_Bone", lUpperArmId, Vec3(0f, -0.92f, 0f), 0.85f, Vec3(0f, -1f, 0f), "LeftElbow")
-        addPart("LeftLowerArm", lLowerArmId, Vec3(0.82f, 0.85f, 0.82f), Vec3(0f, -0.42f, 0f), skinMaterial("R15_LeftLowerArm"))
+        val lLowerArmId = addBone("LeftLowerArm_Bone", lUpperArmId, Vec3(0f, -0.94f, 0f), 0.84f, Vec3(0f, -1f, 0f), "LeftElbow")
+        addPart("LeftLowerArm", lLowerArmId, Vec3(0.82f, 0.84f, 0.82f), Vec3(0f, -0.42f, 0f), skinMaterial("R15_LeftLowerArm"))
 
-        val lHandId = addBone("LeftHand_Bone", lLowerArmId, Vec3(0f, -0.84f, 0f), 0.35f, Vec3(0f, -1f, 0f), "LeftWrist")
-        addPart("LeftHand", lHandId, Vec3(0.75f, 0.35f, 0.75f), Vec3(0f, -0.17f, 0f), skinMaterial("R15_LeftHand"))
+        val lHandId = addBone("LeftHand_Bone", lLowerArmId, Vec3(0f, -0.84f, 0f), 0.34f, Vec3(0f, -1f, 0f), "LeftWrist")
+        addPart("LeftHand", lHandId, Vec3(0.76f, 0.34f, 0.76f), Vec3(0f, -0.17f, 0f), skinMaterial("R15_LeftHand"))
 
         // Right Arm chain
-        val rUpperArmId = addBone("RightUpperArm_Bone", upperTorsoId, Vec3(1.45f, 1.25f, 0f), 0.95f, Vec3(0f, -1f, 0f), "RightShoulder")
-        addPart("RightUpperArm", rUpperArmId, Vec3(0.88f, 0.95f, 0.88f), Vec3(0f, -0.45f, 0f), torsoMaterial("R15_RightUpperArm"))
+        val rUpperArmId = addBone("RightUpperArm_Bone", upperTorsoId, Vec3(1.44f, 1.40f, 0f), 0.94f, Vec3(0f, -1f, 0f), "RightShoulder")
+        addPart("RightUpperArm", rUpperArmId, Vec3(0.88f, 0.94f, 0.88f), Vec3(0f, -0.47f, 0f), torsoMaterial("R15_RightUpperArm"))
 
-        val rLowerArmId = addBone("RightLowerArm_Bone", rUpperArmId, Vec3(0f, -0.92f, 0f), 0.85f, Vec3(0f, -1f, 0f), "RightElbow")
-        addPart("RightLowerArm", rLowerArmId, Vec3(0.82f, 0.85f, 0.82f), Vec3(0f, -0.42f, 0f), skinMaterial("R15_RightLowerArm"))
+        val rLowerArmId = addBone("RightLowerArm_Bone", rUpperArmId, Vec3(0f, -0.94f, 0f), 0.84f, Vec3(0f, -1f, 0f), "RightElbow")
+        addPart("RightLowerArm", rLowerArmId, Vec3(0.82f, 0.84f, 0.82f), Vec3(0f, -0.42f, 0f), skinMaterial("R15_RightLowerArm"))
 
-        val rHandId = addBone("RightHand_Bone", rLowerArmId, Vec3(0f, -0.84f, 0f), 0.35f, Vec3(0f, -1f, 0f), "RightWrist")
-        addPart("RightHand", rHandId, Vec3(0.75f, 0.35f, 0.75f), Vec3(0f, -0.17f, 0f), skinMaterial("R15_RightHand"))
+        val rHandId = addBone("RightHand_Bone", rLowerArmId, Vec3(0f, -0.84f, 0f), 0.34f, Vec3(0f, -1f, 0f), "RightWrist")
+        addPart("RightHand", rHandId, Vec3(0.76f, 0.34f, 0.76f), Vec3(0f, -0.17f, 0f), skinMaterial("R15_RightHand"))
 
-        // Left Leg chain
-        val lUpperLegId = addBone("LeftUpperLeg_Bone", lowerTorsoId, Vec3(-0.5f, -0.05f, 0f), 1.0f, Vec3(0f, -1f, 0f), "LeftHip")
-        addPart("LeftUpperLeg", lUpperLegId, Vec3(0.92f, 1.05f, 0.92f), Vec3(0f, -0.5f, 0f), legMaterial("R15_LeftUpperLeg"))
+        // Left Leg chain (1.04 + 0.98 + 0.34 = 2.36 -> feet at y = 0.0)
+        val lUpperLegId = addBone("LeftUpperLeg_Bone", lowerTorsoId, Vec3(-0.50f, 0f, 0f), 1.04f, Vec3(0f, -1f, 0f), "LeftHip")
+        addPart("LeftUpperLeg", lUpperLegId, Vec3(0.92f, 1.04f, 0.92f), Vec3(0f, -0.52f, 0f), legMaterial("R15_LeftUpperLeg"))
 
-        val lLowerLegId = addBone("LeftLowerLeg_Bone", lUpperLegId, Vec3(0f, -1.0f, 0f), 0.95f, Vec3(0f, -1f, 0f), "LeftKnee")
-        addPart("LeftLowerLeg", lLowerLegId, Vec3(0.86f, 0.98f, 0.86f), Vec3(0f, -0.48f, 0f), legMaterial("R15_LeftLowerLeg"))
+        val lLowerLegId = addBone("LeftLowerLeg_Bone", lUpperLegId, Vec3(0f, -1.04f, 0f), 0.98f, Vec3(0f, -1f, 0f), "LeftKnee")
+        addPart("LeftLowerLeg", lLowerLegId, Vec3(0.86f, 0.98f, 0.86f), Vec3(0f, -0.49f, 0f), legMaterial("R15_LeftLowerLeg"))
 
-        val lFootId = addBone("LeftFoot_Bone", lLowerLegId, Vec3(0f, -0.96f, 0f), 0.35f, Vec3(0f, -1f, 0f), "LeftAnkle")
+        val lFootId = addBone("LeftFoot_Bone", lLowerLegId, Vec3(0f, -0.98f, 0f), 0.34f, Vec3(0f, -1f, 0f), "LeftAnkle")
         addPart("LeftFoot", lFootId, Vec3(0.88f, 0.34f, 1.05f), Vec3(0f, -0.17f, 0.08f), legMaterial("R15_LeftFoot"))
 
         // Right Leg chain
-        val rUpperLegId = addBone("RightUpperLeg_Bone", lowerTorsoId, Vec3(0.5f, -0.05f, 0f), 1.0f, Vec3(0f, -1f, 0f), "RightHip")
-        addPart("RightUpperLeg", rUpperLegId, Vec3(0.92f, 1.05f, 0.92f), Vec3(0f, -0.5f, 0f), legMaterial("R15_RightUpperLeg"))
+        val rUpperLegId = addBone("RightUpperLeg_Bone", lowerTorsoId, Vec3(0.50f, 0f, 0f), 1.04f, Vec3(0f, -1f, 0f), "RightHip")
+        addPart("RightUpperLeg", rUpperLegId, Vec3(0.92f, 1.04f, 0.92f), Vec3(0f, -0.52f, 0f), legMaterial("R15_RightUpperLeg"))
 
-        val rLowerLegId = addBone("RightLowerLeg_Bone", rUpperLegId, Vec3(0f, -1.0f, 0f), 0.95f, Vec3(0f, -1f, 0f), "RightKnee")
-        addPart("RightLowerLeg", rLowerLegId, Vec3(0.86f, 0.98f, 0.86f), Vec3(0f, -0.48f, 0f), legMaterial("R15_RightLowerLeg"))
+        val rLowerLegId = addBone("RightLowerLeg_Bone", rUpperLegId, Vec3(0f, -1.04f, 0f), 0.98f, Vec3(0f, -1f, 0f), "RightKnee")
+        addPart("RightLowerLeg", rLowerLegId, Vec3(0.86f, 0.98f, 0.86f), Vec3(0f, -0.49f, 0f), legMaterial("R15_RightLowerLeg"))
 
-        val rFootId = addBone("RightFoot_Bone", rLowerLegId, Vec3(0f, -0.96f, 0f), 0.35f, Vec3(0f, -1f, 0f), "RightAnkle")
+        val rFootId = addBone("RightFoot_Bone", rLowerLegId, Vec3(0f, -0.98f, 0f), 0.34f, Vec3(0f, -1f, 0f), "RightAnkle")
         addPart("RightFoot", rFootId, Vec3(0.88f, 0.34f, 1.05f), Vec3(0f, -0.17f, 0.08f), legMaterial("R15_RightFoot"))
 
         return nodes

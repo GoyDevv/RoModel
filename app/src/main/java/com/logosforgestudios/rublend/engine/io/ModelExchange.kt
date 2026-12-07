@@ -391,7 +391,23 @@ object ModelExchange {
      */
     fun exportGlb(scene: StudioScene, outFile: File): File {
         ensureParentDir(outFile)
+        val bytes = exportGlbToBytes(scene, useNodeIdsAsNames = false, includeStudioGrid = false)
+        BufferedOutputStream(FileOutputStream(outFile)).use { out ->
+            out.write(bytes)
+        }
+        return outFile
+    }
 
+    /**
+     * Exports [scene] directly into a self-contained glTF 2.0 binary (`.glb`) byte array in memory.
+     * When [useNodeIdsAsNames] is true, glTF node names are set to `node.id` for 1-to-1 entity lookup.
+     * When [includeStudioGrid] is true, appends a depth-tested 3D studio floor grid mesh.
+     */
+    fun exportGlbToBytes(
+        scene: StudioScene,
+        useNodeIdsAsNames: Boolean = false,
+        includeStudioGrid: Boolean = false
+    ): ByteArray {
         val binStream = ByteArrayOutputStream(8192)
         val bufferViews = JSONArray()
         val accessors = JSONArray()
@@ -504,7 +520,7 @@ object ModelExchange {
 
                 gltfMeshIndex = meshes.length()
                 meshes.put(JSONObject().apply {
-                    put("name", node.name)
+                    put("name", if (useNodeIdsAsNames) node.id else node.name)
                     put("primitives", JSONArray().put(primitive))
                 })
             }
@@ -516,7 +532,7 @@ object ModelExchange {
             ).normalized()
 
             nodesJson.put(JSONObject().apply {
-                put("name", node.name)
+                put("name", if (useNodeIdsAsNames) node.id else node.name)
                 put("translation", JSONArray().apply {
                     put(node.transform.position.x.toDouble())
                     put(node.transform.position.y.toDouble())
@@ -543,6 +559,17 @@ object ModelExchange {
                     })
                 }
             })
+        }
+
+        if (includeStudioGrid) {
+            appendStudioFloorGrid(
+                materials = materials,
+                meshes = meshes,
+                nodesJson = nodesJson,
+                rootNodeIndices = rootNodeIndices,
+                appendBufferView = ::appendBufferView,
+                appendAccessor = ::appendAccessor
+            )
         }
 
         // Export animations if clips exist
@@ -653,30 +680,149 @@ object ModelExchange {
         val hasBinChunk = binBytes.isNotEmpty()
         val totalLength = 12 + 8 + paddedJsonLen + if (hasBinChunk) (8 + binBytes.size) else 0
 
-        BufferedOutputStream(FileOutputStream(outFile)).use { out ->
-            val headerBuf = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
-            headerBuf.putInt(GLB_MAGIC)
-            headerBuf.putInt(GLB_VERSION)
-            headerBuf.putInt(totalLength)
-            out.write(headerBuf.array())
+        val out = ByteArrayOutputStream(totalLength)
+        val headerBuf = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+        headerBuf.putInt(GLB_MAGIC)
+        headerBuf.putInt(GLB_VERSION)
+        headerBuf.putInt(totalLength)
+        out.write(headerBuf.array())
 
-            val jsonChunkHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-            jsonChunkHeader.putInt(paddedJsonLen)
-            jsonChunkHeader.putInt(GLB_CHUNK_JSON)
-            out.write(jsonChunkHeader.array())
-            out.write(rawJsonBytes)
-            for (i in 0 until jsonPad) out.write(0x20) // ASCII space padding per GLB spec
+        val jsonChunkHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+        jsonChunkHeader.putInt(paddedJsonLen)
+        jsonChunkHeader.putInt(GLB_CHUNK_JSON)
+        out.write(jsonChunkHeader.array())
+        out.write(rawJsonBytes)
+        for (i in 0 until jsonPad) out.write(0x20) // ASCII space padding per GLB spec
 
-            if (hasBinChunk) {
-                val binChunkHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-                binChunkHeader.putInt(binBytes.size)
-                binChunkHeader.putInt(GLB_CHUNK_BIN)
-                out.write(binChunkHeader.array())
-                out.write(binBytes)
+        if (hasBinChunk) {
+            val binChunkHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            binChunkHeader.putInt(binBytes.size)
+            binChunkHeader.putInt(GLB_CHUNK_BIN)
+            out.write(binChunkHeader.array())
+            out.write(binBytes)
+        }
+
+        return out.toByteArray()
+    }
+
+    private fun appendStudioFloorGrid(
+        materials: JSONArray,
+        meshes: JSONArray,
+        nodesJson: JSONArray,
+        rootNodeIndices: MutableList<Int>,
+        appendBufferView: (ByteArray, Int?) -> Int,
+        appendAccessor: (Int, Int, Int, String, FloatArray?, FloatArray?) -> Int
+    ) {
+        val halfExtent = 12f
+        val lineHalfW = 0.0075f // 0.015m wide quad strips
+
+        class GridBatch(
+            val name: String,
+            val r: Float,
+            val g: Float,
+            val b: Float
+        ) {
+            val pos = ArrayList<Float>(512)
+            val norm = ArrayList<Float>(512)
+            val uv = ArrayList<Float>(256)
+            val idx = ArrayList<Int>(256)
+
+            fun addQuadStrip(minX: Float, maxX: Float, minZ: Float, maxZ: Float, y: Float) {
+                val baseV = pos.size / 3
+                // 4 corners on XZ plane at height y
+                pos.add(minX); pos.add(y); pos.add(minZ)
+                pos.add(minX); pos.add(y); pos.add(maxZ)
+                pos.add(maxX); pos.add(y); pos.add(maxZ)
+                pos.add(maxX); pos.add(y); pos.add(minZ)
+                for (k in 0 until 4) {
+                    norm.add(0f); norm.add(1f); norm.add(0f)
+                    uv.add(0f); uv.add(0f)
+                }
+                idx.add(baseV); idx.add(baseV + 1); idx.add(baseV + 2)
+                idx.add(baseV); idx.add(baseV + 2); idx.add(baseV + 3)
             }
         }
 
-        return outFile
+        val minor = GridBatch("__RUBLEND_GRID_MINOR__", 0.24f, 0.27f, 0.33f)
+        val major = GridBatch("__RUBLEND_GRID_MAJOR__", 0.38f, 0.43f, 0.51f)
+        val xAxis = GridBatch("__RUBLEND_GRID_X_AXIS__", 0.86f, 0.22f, 0.22f)
+        val zAxis = GridBatch("__RUBLEND_GRID_Z_AXIS__", 0.22f, 0.48f, 0.92f)
+
+        for (i in -12..12) {
+            val coord = i.toFloat()
+            val isMajor = (i % 5 == 0)
+            // Line parallel to Z (constant X = coord)
+            when {
+                i == 0 -> zAxis.addQuadStrip(-0.012f, 0.012f, -halfExtent, halfExtent, -0.0017f)
+                isMajor -> major.addQuadStrip(coord - lineHalfW, coord + lineHalfW, -halfExtent, halfExtent, -0.0019f)
+                else -> minor.addQuadStrip(coord - lineHalfW, coord + lineHalfW, -halfExtent, halfExtent, -0.002f)
+            }
+            // Line parallel to X (constant Z = coord)
+            when {
+                i == 0 -> xAxis.addQuadStrip(-halfExtent, halfExtent, -0.012f, 0.012f, -0.0015f)
+                isMajor -> major.addQuadStrip(-halfExtent, halfExtent, coord - lineHalfW, coord + lineHalfW, -0.0019f)
+                else -> minor.addQuadStrip(-halfExtent, halfExtent, coord - lineHalfW, coord + lineHalfW, -0.002f)
+            }
+        }
+
+        val primitives = JSONArray()
+        for (batch in listOf(minor, major, xAxis, zAxis)) {
+            if (batch.idx.isEmpty()) continue
+            val matIdx = materials.length()
+            materials.put(JSONObject().apply {
+                put("name", batch.name)
+                put("doubleSided", true)
+                put("alphaMode", "OPAQUE")
+                put("pbrMetallicRoughness", JSONObject().apply {
+                    put("baseColorFactor", JSONArray().apply {
+                        put(batch.r.toDouble()); put(batch.g.toDouble()); put(batch.b.toDouble()); put(1.0)
+                    })
+                    put("metallicFactor", 0.0)
+                    put("roughnessFactor", 1.0)
+                })
+            })
+
+            val posArr = batch.pos.toFloatArray()
+            val normArr = batch.norm.toFloatArray()
+            val uvArr = batch.uv.toFloatArray()
+            val idxArr = batch.idx.toIntArray()
+            val vCount = posArr.size / 3
+            val (minPos, maxPos) = computeVec3MinMax(posArr)
+
+            val posBv = appendBufferView(floatsToLittleEndianBytes(posArr), GL_ARRAY_BUFFER)
+            val posAcc = appendAccessor(posBv, GL_FLOAT, vCount, "VEC3", minPos, maxPos)
+            val normBv = appendBufferView(floatsToLittleEndianBytes(normArr), GL_ARRAY_BUFFER)
+            val normAcc = appendAccessor(normBv, GL_FLOAT, vCount, "VEC3")
+            val uvBv = appendBufferView(floatsToLittleEndianBytes(uvArr), GL_ARRAY_BUFFER)
+            val uvAcc = appendAccessor(uvBv, GL_FLOAT, vCount, "VEC2")
+            val idxBv = appendBufferView(intsToLittleEndianBytes(idxArr), GL_ELEMENT_ARRAY_BUFFER)
+            val idxAcc = appendAccessor(idxBv, GL_UNSIGNED_INT, idxArr.size, "SCALAR")
+
+            primitives.put(JSONObject().apply {
+                put("attributes", JSONObject().apply {
+                    put("POSITION", posAcc)
+                    put("NORMAL", normAcc)
+                    put("TEXCOORD_0", uvAcc)
+                })
+                put("indices", idxAcc)
+                put("material", matIdx)
+                put("mode", 4) // TRIANGLES
+            })
+        }
+
+        if (primitives.length() > 0) {
+            val gridMeshIdx = meshes.length()
+            meshes.put(JSONObject().apply {
+                put("name", "__RUBLEND_FLOOR_GRID__")
+                put("primitives", primitives)
+            })
+            val gridNodeIdx = nodesJson.length()
+            nodesJson.put(JSONObject().apply {
+                put("name", "__RUBLEND_FLOOR_GRID__")
+                put("mesh", gridMeshIdx)
+            })
+            rootNodeIndices.add(gridNodeIdx)
+        }
     }
 
     // =========================================================================
