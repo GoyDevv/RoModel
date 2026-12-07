@@ -792,11 +792,11 @@ object ModelExchange {
             val posBv = appendBufferView(floatsToLittleEndianBytes(posArr), GL_ARRAY_BUFFER)
             val posAcc = appendAccessor(posBv, GL_FLOAT, vCount, "VEC3", minPos, maxPos)
             val normBv = appendBufferView(floatsToLittleEndianBytes(normArr), GL_ARRAY_BUFFER)
-            val normAcc = appendAccessor(normBv, GL_FLOAT, vCount, "VEC3")
+            val normAcc = appendAccessor(normBv, GL_FLOAT, vCount, "VEC3", null, null)
             val uvBv = appendBufferView(floatsToLittleEndianBytes(uvArr), GL_ARRAY_BUFFER)
-            val uvAcc = appendAccessor(uvBv, GL_FLOAT, vCount, "VEC2")
+            val uvAcc = appendAccessor(uvBv, GL_FLOAT, vCount, "VEC2", null, null)
             val idxBv = appendBufferView(intsToLittleEndianBytes(idxArr), GL_ELEMENT_ARRAY_BUFFER)
-            val idxAcc = appendAccessor(idxBv, GL_UNSIGNED_INT, idxArr.size, "SCALAR")
+            val idxAcc = appendAccessor(idxBv, GL_UNSIGNED_INT, idxArr.size, "SCALAR", null, null)
 
             primitives.put(JSONObject().apply {
                 put("attributes", JSONObject().apply {

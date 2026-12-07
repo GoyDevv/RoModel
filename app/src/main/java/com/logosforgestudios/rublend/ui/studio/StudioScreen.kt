@@ -284,7 +284,7 @@ fun StudioScreen(
                     }
 
                     // Top-Center Floating Status Toast Pill
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = !state.statusMessage.isNullOrBlank(),
                         enter = fadeIn(tween(160)) + slideInVertically { -it },
                         exit = fadeOut(tween(180)) + slideOutVertically { -it },
@@ -350,7 +350,7 @@ fun StudioScreen(
                     }
 
                     // Bottom Sliding Timeline Drawer (GPU-composited translationY + alpha)
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = state.timelineExpanded,
                         enter = slideInVertically(
                             initialOffsetY = { it },
