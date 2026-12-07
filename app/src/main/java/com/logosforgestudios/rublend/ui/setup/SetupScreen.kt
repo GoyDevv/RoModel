@@ -307,7 +307,8 @@ fun SetupScreen(
                                                 themePreset = themePreset,
                                                 snapToGrid = snapToGrid,
                                                 gridStep = gridStep,
-                                                angleSnapDeg = angleSnapDeg
+                                                angleSnapDeg = angleSnapDeg,
+                                                setupComplete = true
                                             )
                                             scope.launch {
                                                 withContext(Dispatchers.IO) {
