@@ -49,9 +49,9 @@ cd RoModel
 
 The universal release APK is output to `app/build/outputs/apk/release/`.
 
-## License
+## Contributing & License
 
-**All Rights Reserved — Source-Available, Contribution-Only License.** See [`LICENSE`](LICENSE) for full terms.
+**All Rights Reserved — Source-Available, Contribution-Only License (`v1.0`).** See [`LICENSE`](LICENSE) and [`CONTRIBUTING.md`](CONTRIBUTING.md) for full terms.
 
 - **Allowed:** Viewing source code, local personal builds for testing, and submitting Pull Requests back to `GoyDevv/RoModel`.
 - **Prohibited:** Copying, redistributing, publishing APKs/mirrors, commercial use, or creating closed-source or standalone derivative apps without written permission.
