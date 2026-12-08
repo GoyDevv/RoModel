@@ -28,6 +28,7 @@ import com.logosforgestudios.romodel.engine.scene.PostProcessSettings
 import com.logosforgestudios.romodel.engine.scene.ProjectMetadata
 import com.logosforgestudios.romodel.engine.scene.SceneNode
 import com.logosforgestudios.romodel.engine.scene.SculptBrush
+import com.logosforgestudios.romodel.engine.scene.SculptFalloff
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
@@ -68,9 +69,14 @@ data class StudioUiState(
     val shadingMode: ShadingMode = ShadingMode.PBR,
     val interactionMode: InteractionMode = InteractionMode.OBJECT,
     val gizmoTool: GizmoTool = GizmoTool.MOVE,
-    val sculptBrush: SculptBrush = SculptBrush.INFLATE,
+    val sculptBrush: SculptBrush = SculptBrush.DRAW,
     val sculptRadius: Float = 0.65f,
-    val sculptStrength: Float = 0.25f,
+    val sculptStrength: Float = 0.28f,
+    val sculptInvert: Boolean = false,
+    val sculptSymmetryX: Boolean = false,
+    val sculptSymmetryY: Boolean = false,
+    val sculptSymmetryZ: Boolean = false,
+    val sculptFalloff: SculptFalloff = SculptFalloff.SMOOTH,
     val activeTab: InspectorTab = InspectorTab.OUTLINER,
     val inspectorExpanded: Boolean = true,
     val timelineExpanded: Boolean = false,
@@ -114,6 +120,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var playbackJob: Job? = null
     private var gizmoDragUndoCaptured = false
     private var sculptStrokeUndoCaptured = false
+    private var lastSculptLocalHit: Vec3? = null
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
 
     private val initialScene: StudioScene = createStarterScene()
@@ -1073,13 +1080,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun applySculptAt(worldHit: Vec3) {
         val state = _uiState.value
-        val selectedId = state.selectedNodeId ?: return
-        val target = state.scene.findNode(selectedId) ?: return
+        val target = state.selectedNodeId?.let { state.scene.findNode(it) }
+            ?.takeIf { it.type == NodeType.MESH && it.mesh != null }
+            ?: state.scene.nodes.firstOrNull { it.visible && !it.locked && it.type == NodeType.MESH && it.mesh != null }
+            ?: return
         if (target.locked) return
+        val selectedId = target.id
         val mesh = target.mesh ?: return
+
+        if (state.selectedNodeId != selectedId) {
+            _uiState.update { it.copy(selectedNodeId = selectedId, postProcessSelected = false) }
+        }
 
         val worldToLocal = state.scene.getWorldMatrix(selectedId).inverse()
         val localHit = worldToLocal.transformPoint(worldHit)
+        val dragDelta = lastSculptLocalHit?.let { prev -> localHit - prev } ?: Vec3.ZERO
+        lastSculptLocalHit = localHit
 
         val shouldPushUndo = !sculptStrokeUndoCaptured
         sculptStrokeUndoCaptured = true
@@ -1089,7 +1105,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             localHit = localHit,
             brush = state.sculptBrush,
             radius = state.sculptRadius,
-            strength = state.sculptStrength
+            strength = state.sculptStrength,
+            invert = state.sculptInvert,
+            symmetryX = state.sculptSymmetryX,
+            symmetryY = state.sculptSymmetryY,
+            symmetryZ = state.sculptSymmetryZ,
+            falloff = state.sculptFalloff,
+            dragDelta = dragDelta
         )
 
         mutateScene(undoLabel = if (shouldPushUndo) "Sculpt ${state.sculptBrush.name}" else null) { scene ->
@@ -1102,6 +1124,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun commitSculptStroke() {
         sculptStrokeUndoCaptured = false
+        lastSculptLocalHit = null
     }
 
     // -------------------------------------------------------------------------
@@ -1160,14 +1183,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setInteractionMode(mode: InteractionMode) {
         gizmoDragUndoCaptured = false
         sculptStrokeUndoCaptured = false
+        lastSculptLocalHit = null
         _uiState.update { state ->
             val nextTab = when (mode) {
                 InteractionMode.SCULPT -> InspectorTab.SCULPT
                 InteractionMode.POSE -> InspectorTab.RIG
                 else -> state.activeTab
             }
-            state.copy(interactionMode = mode, activeTab = nextTab)
+            val autoSelectId = if (mode == InteractionMode.SCULPT && state.selectedNodeId == null) {
+                state.scene.nodes.firstOrNull { it.visible && it.type == NodeType.MESH && it.mesh != null }?.id
+            } else state.selectedNodeId
+            state.copy(
+                interactionMode = mode,
+                activeTab = nextTab,
+                selectedNodeId = autoSelectId,
+                postProcessSelected = if (mode == InteractionMode.SCULPT && autoSelectId != null) false else state.postProcessSelected
+            )
         }
+    }
+
+    fun showTooltip(label: String) {
+        setStatus(label)
     }
 
     fun setGizmoTool(tool: GizmoTool) {
@@ -1192,6 +1228,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setSculptStrength(strength: Float) {
         _uiState.update { it.copy(sculptStrength = strength.coerceIn(0.01f, 2.0f)) }
+    }
+
+    fun setSculptInvert(invert: Boolean) {
+        _uiState.update { it.copy(sculptInvert = invert) }
+    }
+
+    fun setSculptSymmetry(x: Boolean = _uiState.value.sculptSymmetryX, y: Boolean = _uiState.value.sculptSymmetryY, z: Boolean = _uiState.value.sculptSymmetryZ) {
+        _uiState.update { it.copy(sculptSymmetryX = x, sculptSymmetryY = y, sculptSymmetryZ = z) }
+    }
+
+    fun setSculptFalloff(falloff: SculptFalloff) {
+        _uiState.update { it.copy(sculptFalloff = falloff) }
+    }
+
+    fun subdivideSelectedForSculpt() {
+        runMeshOp("subdivide")
     }
 
     fun setInspectorTab(tab: InspectorTab) {

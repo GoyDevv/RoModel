@@ -391,7 +391,8 @@ private fun VideoGraphicsPane(
         listOf(
             512 to "512",
             1024 to "1024",
-            2048 to "2048"
+            2048 to "2048",
+            4096 to "4096 Ultra"
         )
     }
     val msaaOptions = remember {
@@ -413,6 +414,98 @@ private fun VideoGraphicsPane(
             title = "Video & Graphics",
             subtitle = "Configure PBR rendering backend, viewport resolution scale, frame pacing, and global Filament pipeline options."
         )
+
+        // Live Engine Status Banner + 1-Tap Studio Quality Presets
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Google Filament 1.69.5",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${scaledW}×${scaledH} • ${settings.shadowMapSize}px ${settings.shadowType.name} • ${if (settings.targetFps == 0) "Max Hz" else "${settings.targetFps} FPS"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary
+                    ) {
+                        Text(
+                            text = when (settings.renderEngine) {
+                                RenderEngine.FILAMENT_VULKAN -> "VULKAN"
+                                RenderEngine.FILAMENT_OPENGL -> "GLES 3.0"
+                                RenderEngine.FILAMENT_AUTO -> "AUTO GPU"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val quickPresets = listOf(
+                        "Performance" to { s: StudioSettings ->
+                            s.copy(renderScale = 0.75f, shadowMapSize = 1024, shadowType = FilamentShadowType.PCF, aoQuality = FilamentQuality.LOW, hdrQuality = FilamentQuality.MEDIUM, msaaSamples = 0, fxaaEnabled = true, ssrEnabled = false)
+                        },
+                        "Balanced" to { s: StudioSettings ->
+                            s.copy(renderScale = 1.0f, shadowMapSize = 2048, shadowType = FilamentShadowType.DPCF, aoQuality = FilamentQuality.MEDIUM, hdrQuality = FilamentQuality.HIGH, msaaSamples = 0, fxaaEnabled = true, ssrEnabled = false)
+                        },
+                        "Studio High" to { s: StudioSettings ->
+                            s.copy(renderScale = 1.0f, shadowMapSize = 2048, shadowType = FilamentShadowType.PCSS, aoQuality = FilamentQuality.HIGH, hdrQuality = FilamentQuality.HIGH, msaaSamples = 2, fxaaEnabled = true, ssrEnabled = true)
+                        },
+                        "Ultra 4K" to { s: StudioSettings ->
+                            s.copy(renderScale = 1.0f, shadowMapSize = 4096, shadowType = FilamentShadowType.PCSS, aoQuality = FilamentQuality.ULTRA, hdrQuality = FilamentQuality.ULTRA, msaaSamples = 4, fxaaEnabled = true, ssrEnabled = true)
+                        }
+                    )
+                    quickPresets.forEach { (presetName, applier) ->
+                        Surface(
+                            onClick = { onSettingsChanged(applier(settings)) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = presetName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Graphics Backend
         SettingsCard(
@@ -872,22 +965,65 @@ private fun AppearanceWorkspacePane(
             subtitle = "Customize interface palette, measurement units, autosave cadence, and undo history."
         )
 
-        // Theme
+        // Visual 3-Card Theme Selector
         SettingsCard(
-            title = "Theme",
-            subtitle = "Choose the color scheme for Project Hub, Studio workspace, and Settings."
+            title = "Theme & Dynamic Color",
+            subtitle = "Choose the visual palette across Project Hub, Studio workspace, and Settings."
         ) {
-            FlowRow(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                themeOptions.forEach { (preset, label) ->
-                    SettingsChoiceChip(
-                        label = label,
-                        selected = settings.themePreset == preset,
-                        onClick = { onSettingsChanged(settings.copy(themePreset = preset)) }
-                    )
+                val themeCards = listOf(
+                    Triple(ThemePreset.DYNAMIC_MATERIAL_YOU, "Material You", "Wallpaper palette (Default)"),
+                    Triple(ThemePreset.STUDIO_DARK, "Studio Dark", "Neutral slate workspace"),
+                    Triple(ThemePreset.AMOLED_DARK, "AMOLED Black", "True black OLED contrast")
+                )
+                val swatches = listOf(
+                    listOf(Color(0xFF8AB4F8), Color(0xFF1F2430), Color(0xFFA8C7FA)),
+                    listOf(Color(0xFF5C8DF6), Color(0xFF17191E), Color(0xFF90A4AE)),
+                    listOf(Color(0xFF64B5F6), Color(0xFF000000), Color(0xFF121212))
+                )
+                themeCards.forEachIndexed { idx, (preset, label, desc) ->
+                    val selected = settings.themePreset == preset
+                    Surface(
+                        onClick = { onSettingsChanged(settings.copy(themePreset = preset)) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            if (selected) 2.dp else 1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                swatches[idx].forEach { c ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(c)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                        }
+                    }
                 }
             }
         }
