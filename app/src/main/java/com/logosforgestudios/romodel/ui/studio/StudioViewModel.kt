@@ -1501,6 +1501,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             "STL" -> "stl"
             "GLB" -> "glb"
             "RBXMX" -> "rbxmx"
+            "RBXM" -> "rbxm"
             else -> {
                 setStatus("Unsupported export format: $format")
                 return null
@@ -1519,6 +1520,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 "STL" -> ModelExchange.exportStl(scene, outFile)
                 "GLB" -> ModelExchange.exportGlb(scene, outFile)
                 "RBXMX" -> ModelExchange.exportRbxmx(scene, outFile)
+                "RBXM" -> ModelExchange.exportRbxm(scene, outFile)
             }
 
             setStatus("Exported $normalized to exports/${outFile.name}")
