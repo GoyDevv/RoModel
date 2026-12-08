@@ -1,5 +1,9 @@
 package com.logosforgestudios.romodel.ui.studio
 
+import com.logosforgestudios.romodel.engine.mesh.KnifeTool
+import com.logosforgestudios.romodel.engine.vfx.VfxManager
+import com.logosforgestudios.romodel.engine.vfx.VfxPresets
+import com.logosforgestudios.romodel.engine.vfx.VfxTemplate
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
