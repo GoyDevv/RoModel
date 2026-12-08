@@ -9,6 +9,16 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.ui.platform.LocalContext
+import com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode
+import com.logosforgestudios.romodel.engine.scene.SculptFalloff
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -384,7 +394,8 @@ fun HierarchyExplorerPanel(
                                 onOpenRename = { renamingNode = node },
                                 onOpenReparent = { reparentingNode = node },
                                 onDuplicate = { viewModel.duplicateNode(node.id) },
-                                onDelete = { viewModel.deleteNode(node.id) }
+                                onDelete = { viewModel.deleteNode(node.id) },
+                            onShowTooltip = { viewModel.showTooltip(it) }
                             )
                         }
                     }
@@ -629,7 +640,8 @@ private fun CompactHierarchyNodeRow(
     onOpenRename: () -> Unit,
     onOpenReparent: () -> Unit,
     onDuplicate: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onShowTooltip: (String) -> Unit = {}
 ) {
     val typeIcon = nodeDisplayIcon(node, isExpanded, hasChildren)
     val indentDp = ((depth + 1).coerceAtMost(6) * 12).dp
@@ -791,26 +803,78 @@ private fun CompactHierarchyNodeRow(
                     }
                 }
 
-                MiniActionPill(
+                MiniActionIconPill(
+                    icon = Icons.Rounded.Edit,
                     label = "Rename",
                     onClick = onOpenRename,
+                    onShowTooltip = onShowTooltip,
                     modifier = Modifier.weight(1f)
                 )
-                MiniActionPill(
+                MiniActionIconPill(
+                    icon = Icons.Rounded.AccountTree,
                     label = "Reparent",
                     onClick = onOpenReparent,
+                    onShowTooltip = onShowTooltip,
                     modifier = Modifier.weight(1f)
                 )
-                MiniActionPill(
-                    label = "Copy",
-                    onClick = onDuplicate
+                MiniActionIconPill(
+                    icon = Icons.Rounded.ContentCopy,
+                    label = "Duplicate",
+                    onClick = onDuplicate,
+                    onShowTooltip = onShowTooltip,
+                    modifier = Modifier.weight(1f)
                 )
-                MiniActionPill(
-                    label = "Del",
+                MiniActionIconPill(
+                    icon = Icons.Rounded.Delete,
+                    label = "Delete",
                     destructive = true,
-                    onClick = onDelete
+                    onClick = onDelete,
+                    onShowTooltip = onShowTooltip,
+                    modifier = Modifier.weight(1f)
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MiniActionIconPill(
+    icon: ImageVector,
+    label: String,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+    onShowTooltip: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (destructive) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val fg = if (destructive) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = bg,
+        modifier = modifier
+            .height(24.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { onShowTooltip(label) }
+            )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(13.dp)
+            )
         }
     }
 }
@@ -952,8 +1016,56 @@ fun InspectorPanel(
                         )
                     }
 
+                    state.interactionMode == InteractionMode.SCULPT -> {
+                        CollapsibleSection(
+                            title = "Sculpt Studio",
+                            icon = Icons.Rounded.Brush,
+                            initiallyExpanded = true,
+                            autoExpandTrigger = true
+                        ) {
+                            SculptSectionContent(
+                                selectedNode = selectedNode,
+                                activeBrush = state.sculptBrush,
+                                brushRadius = state.sculptRadius,
+                                brushStrength = state.sculptStrength,
+                                invert = state.sculptInvert,
+                                symmetryX = state.sculptSymmetryX,
+                                symmetryY = state.sculptSymmetryY,
+                                symmetryZ = state.sculptSymmetryZ,
+                                falloff = state.sculptFalloff,
+                                onSelectBrush = { viewModel.setSculptBrush(it) },
+                                onChangeRadius = { viewModel.setSculptRadius(it) },
+                                onChangeStrength = { viewModel.setSculptStrength(it) },
+                                onToggleInvert = { viewModel.setSculptInvert(it) },
+                                onToggleSymmetryX = { viewModel.setSculptSymmetry(x = it) },
+                                onToggleSymmetryY = { viewModel.setSculptSymmetry(y = it) },
+                                onToggleSymmetryZ = { viewModel.setSculptSymmetry(z = it) },
+                                onSelectFalloff = { viewModel.setSculptFalloff(it) },
+                                onSubdivideForSculpt = { viewModel.subdivideSelectedForSculpt() }
+                            )
+                        }
+                        if (selectedNode != null && selectedNode.type == NodeType.MESH) {
+                            CollapsibleSection(
+                                title = "Material (StandardMaterial3D)",
+                                icon = Icons.Rounded.Palette,
+                                initiallyExpanded = false
+                            ) {
+                                MaterialSectionContent(
+                                    selectedNode = selectedNode,
+                                    isWireframeMode = state.shadingMode == ShadingMode.WIREFRAME,
+                                    onUpdateMaterial = { transform -> viewModel.updateMaterial(transform) },
+                                    onToggleWireframeOverlay = { enabled ->
+                                        viewModel.setShadingMode(
+                                            if (enabled) ShadingMode.WIREFRAME else ShadingMode.PBR
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     selectedNode != null -> {
-                        // 1. Transform (expanded by default)
+                        // 1. Transform
                         CollapsibleSection(
                             title = "Transform",
                             icon = Icons.Rounded.Tune,
@@ -982,78 +1094,116 @@ fun InspectorPanel(
                             )
                         }
 
-                        // 2. Material (MESH) or Light (LIGHT) — expanded by default
-                        if (selectedNode.type == NodeType.LIGHT && selectedNode.light != null) {
-                            CollapsibleSection(
-                                title = "Light",
-                                icon = Icons.Rounded.Lightbulb,
-                                initiallyExpanded = true
-                            ) {
-                                LightSectionContent(
-                                    node = selectedNode,
-                                    light = selectedNode.light,
-                                    onUpdateLight = { transform -> viewModel.updateSelectedLight(transform) }
-                                )
-                            }
-                        } else if (selectedNode.type == NodeType.MESH) {
-                            CollapsibleSection(
-                                title = "Material",
-                                icon = Icons.Rounded.Palette,
-                                initiallyExpanded = true
-                            ) {
-                                MaterialSectionContent(
-                                    selectedNode = selectedNode,
-                                    isWireframeMode = state.shadingMode == ShadingMode.WIREFRAME,
-                                    onUpdateMaterial = { transform -> viewModel.updateMaterial(transform) },
-                                    onToggleWireframeOverlay = { enabled ->
-                                        viewModel.setShadingMode(
-                                            if (enabled) ShadingMode.WIREFRAME else ShadingMode.PBR
+                        // 2. Dynamic type-specific section — ONLY what belongs to this node!
+                        when (selectedNode.type) {
+                            NodeType.LIGHT -> {
+                                selectedNode.light?.let { lightData ->
+                                    CollapsibleSection(
+                                        title = "Light & Shadows",
+                                        icon = Icons.Rounded.Lightbulb,
+                                        initiallyExpanded = true
+                                    ) {
+                                        LightSectionContent(
+                                            node = selectedNode,
+                                            light = lightData,
+                                            onUpdateLight = { transform -> viewModel.updateSelectedLight(transform) }
                                         )
                                     }
-                                )
+                                }
+                            }
+                            NodeType.MESH -> {
+                                CollapsibleSection(
+                                    title = "Material (StandardMaterial3D)",
+                                    icon = Icons.Rounded.Palette,
+                                    initiallyExpanded = true
+                                ) {
+                                    MaterialSectionContent(
+                                        selectedNode = selectedNode,
+                                        isWireframeMode = state.shadingMode == ShadingMode.WIREFRAME,
+                                        onUpdateMaterial = { transform -> viewModel.updateMaterial(transform) },
+                                        onToggleWireframeOverlay = { enabled ->
+                                            viewModel.setShadingMode(
+                                                if (enabled) ShadingMode.WIREFRAME else ShadingMode.PBR
+                                            )
+                                        }
+                                    )
+                                }
+                                val hasBones = state.scene.nodes.any { it.type == NodeType.BONE }
+                                if (state.interactionMode == InteractionMode.POSE || (hasBones && selectedNode.skinWeights.isNotEmpty())) {
+                                    CollapsibleSection(
+                                        title = "Rigging & Skinning",
+                                        icon = Icons.Rounded.AccessibilityNew,
+                                        initiallyExpanded = state.interactionMode == InteractionMode.POSE
+                                    ) {
+                                        RigSectionContent(
+                                            nodes = state.scene.nodes,
+                                            selectedNodeId = state.selectedNodeId,
+                                            onSelectBone = { viewModel.selectNode(it) },
+                                            onAddBone = { viewModel.addPrimitive("Bone") },
+                                            onAddR6Rig = { viewModel.addPrimitive("R6Rig") },
+                                            onAddR15Rig = { viewModel.addPrimitive("R15Rig") },
+                                            onAutoBindWeights = { viewModel.autoBindSelectedRig() }
+                                        )
+                                    }
+                                }
+                            }
+                            NodeType.BONE -> {
+                                CollapsibleSection(
+                                    title = "Rigging & Bones",
+                                    icon = Icons.Rounded.AccessibilityNew,
+                                    initiallyExpanded = true
+                                ) {
+                                    RigSectionContent(
+                                        nodes = state.scene.nodes,
+                                        selectedNodeId = state.selectedNodeId,
+                                        onSelectBone = { viewModel.selectNode(it) },
+                                        onAddBone = { viewModel.addPrimitive("Bone") },
+                                        onAddR6Rig = { viewModel.addPrimitive("R6Rig") },
+                                        onAddR15Rig = { viewModel.addPrimitive("R15Rig") },
+                                        onAutoBindWeights = { viewModel.autoBindSelectedRig() }
+                                    )
+                                }
+                            }
+                            NodeType.CAMERA -> {
+                                CollapsibleSection(
+                                    title = "Camera",
+                                    icon = Icons.Rounded.Videocam,
+                                    initiallyExpanded = true
+                                ) {
+                                    Text(
+                                        text = "Scene camera anchor. Position and rotate this node to frame shots, or use the right viewport strip to center and reset the active view.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            NodeType.EMPTY -> {
+                                val hasChildBones = state.scene.nodes.any {
+                                    it.parentId == selectedNode.id && it.type == NodeType.BONE
+                                }
+                                if (hasChildBones || state.interactionMode == InteractionMode.POSE) {
+                                    CollapsibleSection(
+                                        title = "Rigging & Bones",
+                                        icon = Icons.Rounded.AccessibilityNew,
+                                        initiallyExpanded = true
+                                    ) {
+                                        RigSectionContent(
+                                            nodes = state.scene.nodes,
+                                            selectedNodeId = state.selectedNodeId,
+                                            onSelectBone = { viewModel.selectNode(it) },
+                                            onAddBone = { viewModel.addPrimitive("Bone") },
+                                            onAddR6Rig = { viewModel.addPrimitive("R6Rig") },
+                                            onAddR15Rig = { viewModel.addPrimitive("R15Rig") },
+                                            onAutoBindWeights = { viewModel.autoBindSelectedRig() }
+                                        )
+                                    }
+                                }
                             }
                         }
 
-                        // 3. Sculpt (collapsed by default, auto-expands in SCULPT mode)
+                        // 3. Node Actions
                         CollapsibleSection(
-                            title = "Sculpt",
-                            icon = Icons.Rounded.Brush,
-                            initiallyExpanded = state.interactionMode == InteractionMode.SCULPT,
-                            autoExpandTrigger = state.interactionMode == InteractionMode.SCULPT
-                        ) {
-                            SculptSectionContent(
-                                activeBrush = state.sculptBrush,
-                                brushRadius = state.sculptRadius,
-                                brushStrength = state.sculptStrength,
-                                onSelectBrush = { viewModel.setSculptBrush(it) },
-                                onChangeRadius = { viewModel.setSculptRadius(it) },
-                                onChangeStrength = { viewModel.setSculptStrength(it) }
-                            )
-                        }
-
-                        // 4. Rigging & Bones (collapsed by default, auto-expands for BONE or POSE mode)
-                        val shouldAutoExpandRig = selectedNode.type == NodeType.BONE ||
-                            state.interactionMode == InteractionMode.POSE
-                        CollapsibleSection(
-                            title = "Rigging & Bones",
-                            icon = Icons.Rounded.AccessibilityNew,
-                            initiallyExpanded = shouldAutoExpandRig,
-                            autoExpandTrigger = shouldAutoExpandRig
-                        ) {
-                            RigSectionContent(
-                                nodes = state.scene.nodes,
-                                selectedNodeId = state.selectedNodeId,
-                                onSelectBone = { viewModel.selectNode(it) },
-                                onAddBone = { viewModel.addPrimitive("Bone") },
-                                onAddR6Rig = { viewModel.addPrimitive("R6Rig") },
-                                onAddR15Rig = { viewModel.addPrimitive("R15Rig") },
-                                onAutoBindWeights = { viewModel.autoBindSelectedRig() }
-                            )
-                        }
-
-                        // 5. Object Actions (Rename, Reparent, Duplicate, Lock, Delete)
-                        CollapsibleSection(
-                            title = "Object Actions",
+                            title = "Node Actions",
                             icon = Icons.Rounded.Build,
                             initiallyExpanded = false
                         ) {
@@ -2561,165 +2711,466 @@ private fun MaterialSectionContent(
     onUpdateMaterial: ((MaterialData) -> MaterialData) -> Unit,
     onToggleWireframeOverlay: (Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     val mat = selectedNode.material
-    val r = mat.baseColor.getOrElse(0) { 0.8f }.coerceIn(0f, 1f)
-    val g = mat.baseColor.getOrElse(1) { 0.8f }.coerceIn(0f, 1f)
-    val b = mat.baseColor.getOrElse(2) { 0.8f }.coerceIn(0f, 1f)
-    val a = mat.baseColor.getOrElse(3) { 1.0f }.coerceIn(0f, 1f)
-    val currentHue = remember(r, g, b) { rgbToHue(r, g, b) }
+    val baseColor = Color(
+        red = mat.baseColor.getOrElse(0) { 0.8f }.coerceIn(0f, 1f),
+        green = mat.baseColor.getOrElse(1) { 0.8f }.coerceIn(0f, 1f),
+        blue = mat.baseColor.getOrElse(2) { 0.8f }.coerceIn(0f, 1f),
+        alpha = 1f
+    )
+    var activeTextureSlot by remember { mutableStateOf<String?>(null) }
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val slot = activeTextureSlot
+        if (uri != null && slot != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val uriStr = uri.toString()
+            onUpdateMaterial { cur ->
+                when (slot) {
+                    "albedo" -> cur.copy(albedoTextureUri = uriStr)
+                    "normal" -> cur.copy(normalTextureUri = uriStr)
+                    "roughness" -> cur.copy(roughnessTextureUri = uriStr)
+                    "metallic" -> cur.copy(metallicTextureUri = uriStr)
+                    "ao" -> cur.copy(aoTextureUri = uriStr)
+                    "emissive" -> cur.copy(emissiveTextureUri = uriStr)
+                    else -> cur
+                }
+            }
+        }
+        activeTextureSlot = null
+    }
 
+    fun pickTexture(slot: String) {
+        activeTextureSlot = slot
+        imagePicker.launch(arrayOf("image/*"))
+    }
+
+    Text(
+        text = "Material Presets",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    val presets = listOf(
+        "Plastic" to { m: MaterialData -> m.copy(metallic = 0.0f, roughness = 0.35f, opacity = 1f, alphaMode = MaterialAlphaMode.OPAQUE, unshaded = false) },
+        "Metal" to { m: MaterialData -> m.copy(metallic = 0.92f, roughness = 0.24f, opacity = 1f, alphaMode = MaterialAlphaMode.OPAQUE, unshaded = false) },
+        "Glass" to { m: MaterialData -> m.copy(metallic = 0.0f, roughness = 0.08f, opacity = 0.28f, alphaMode = MaterialAlphaMode.BLEND, doubleSided = true, unshaded = false) },
+        "Clay" to { m: MaterialData -> m.copy(metallic = 0.0f, roughness = 0.88f, opacity = 1f, alphaMode = MaterialAlphaMode.OPAQUE, unshaded = false) },
+        "Neon" to { m: MaterialData -> m.copy(emissiveColor = floatArrayOf(0.25f, 0.72f, 1.0f), emissiveStrength = 2.2f, roughness = 0.2f) }
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        presets.forEach { (label, updater) ->
+            Surface(
+                onClick = { onUpdateMaterial(updater) },
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+    // 1. Transparency & Shading (Godot StandardMaterial3D)
+    CompactChoiceChips(
+        label = "Transparency / Alpha Mode",
+        options = listOf(
+            MaterialAlphaMode.OPAQUE to "Opaque",
+            MaterialAlphaMode.MASK to "Scissor",
+            MaterialAlphaMode.BLEND to "Blend"
+        ),
+        selectedValue = mat.alphaMode,
+        onSelect = { mode ->
+            onUpdateMaterial { cur ->
+                cur.copy(
+                    alphaMode = mode,
+                    opacity = if (mode == MaterialAlphaMode.BLEND && cur.opacity >= 0.99f) 0.5f else cur.opacity
+                )
+            }
+        }
+    )
+    if (mat.alphaMode == MaterialAlphaMode.BLEND || mat.opacity < 0.999f) {
+        LabeledCompactSlider(
+            label = "Alpha / Opacity",
+            value = mat.opacity,
+            valueRange = 0f..1f,
+            valueText = "${(mat.opacity * 100).roundToInt()}%",
+            onValueChange = { op ->
+                onUpdateMaterial { cur ->
+                    cur.copy(
+                        opacity = op,
+                        alphaMode = if (op < 0.999f && cur.alphaMode == MaterialAlphaMode.OPAQUE) MaterialAlphaMode.BLEND else cur.alphaMode
+                    )
+                }
+            }
+        )
+    }
+    if (mat.alphaMode == MaterialAlphaMode.MASK) {
+        LabeledCompactSlider(
+            label = "Alpha Scissor Threshold",
+            value = mat.alphaCutoff,
+            valueRange = 0.01f..0.99f,
+            valueText = String.format("%.2f", mat.alphaCutoff),
+            onValueChange = { cut -> onUpdateMaterial { it.copy(alphaCutoff = cut) } }
+        )
+    }
+    CompactSwitchRow(
+        label = "Double-Sided (No Cull)",
+        checked = mat.doubleSided,
+        onCheckedChange = { ds -> onUpdateMaterial { it.copy(doubleSided = ds) } }
+    )
+    CompactSwitchRow(
+        label = "Unshaded (Shadeless)",
+        checked = mat.unshaded,
+        onCheckedChange = { u -> onUpdateMaterial { it.copy(unshaded = u) } }
+    )
+    CompactSwitchRow(
+        label = "Cast Shadows",
+        checked = mat.castShadows,
+        onCheckedChange = { cs -> onUpdateMaterial { it.copy(castShadows = cs) } }
+    )
+    CompactSwitchRow(
+        label = "Receive Shadows",
+        checked = mat.receiveShadows,
+        onCheckedChange = { rs -> onUpdateMaterial { it.copy(receiveShadows = rs) } }
+    )
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+    // 2. Albedo (Color + Custom Image Texture)
+    Text(
+        text = "Albedo",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(baseColor)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+        )
         Text(
             text = "Base Color",
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = String.format(
+                "#%02X%02X%02X",
+                (mat.baseColor.getOrElse(0) { 0.8f } * 255).roundToInt().coerceIn(0, 255),
+                (mat.baseColor.getOrElse(1) { 0.8f } * 255).roundToInt().coerceIn(0, 255),
+                (mat.baseColor.getOrElse(2) { 0.8f } * 255).roundToInt().coerceIn(0, 255)
+            ),
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(Color(r, g, b, 1f))
-                .border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
-        )
     }
-
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        MATERIAL_SWATCHES.forEach { swatch ->
-            val isMatch = abs(r - swatch[0]) < 0.03f &&
-                abs(g - swatch[1]) < 0.03f &&
-                abs(b - swatch[2]) < 0.03f
+        MATERIAL_SWATCHES.forEach { rgb ->
+            val swatchColor = Color(rgb[0], rgb[1], rgb[2], 1f)
             Box(
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(22.dp)
                     .clip(CircleShape)
-                    .background(Color(swatch[0], swatch[1], swatch[2], 1f))
-                    .border(
-                        width = if (isMatch) 2.5.dp else 1.dp,
-                        color = if (isMatch) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        },
-                        shape = CircleShape
-                    )
-                    .clickable(enabled = !selectedNode.locked) {
+                    .background(swatchColor)
+                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape)
+                    .clickable {
                         onUpdateMaterial { cur ->
-                            cur.copy(baseColor = floatArrayOf(swatch[0], swatch[1], swatch[2], a))
+                            cur.copy(baseColor = floatArrayOf(rgb[0], rgb[1], rgb[2], cur.baseColor.getOrElse(3) { 1f }))
                         }
                     }
             )
         }
     }
-
+    val curHue = remember(mat.baseColor.contentHashCode()) {
+        rgbToHue(mat.baseColor.getOrElse(0) { 0.8f }, mat.baseColor.getOrElse(1) { 0.8f }, mat.baseColor.getOrElse(2) { 0.8f })
+    }
     LabeledCompactSlider(
         label = "Hue",
-        value = currentHue,
+        value = curHue,
         valueRange = 0f..360f,
-        valueText = "${currentHue.roundToInt()}°",
-        enabled = !selectedNode.locked,
-        onValueChange = { newHue ->
-            val (nr, ng, nb) = hsvToRgb(
-                newHue,
-                max(rgbSaturation(r, g, b), 0.65f),
-                max(max(r, max(g, b)), 0.75f)
-            )
-            onUpdateMaterial { cur -> cur.copy(baseColor = floatArrayOf(nr, ng, nb, a)) }
+        valueText = "${curHue.roundToInt()}°",
+        onValueChange = { hue ->
+            val sat = rgbSaturation(mat.baseColor.getOrElse(0) { 0.8f }, mat.baseColor.getOrElse(1) { 0.8f }, mat.baseColor.getOrElse(2) { 0.8f }).coerceAtLeast(0.45f)
+            val v = maxOf(mat.baseColor.getOrElse(0) { 0.8f }, mat.baseColor.getOrElse(1) { 0.8f }, mat.baseColor.getOrElse(2) { 0.8f }).coerceAtLeast(0.55f)
+            val (r, g, b) = hsvToRgb(hue, sat, v)
+            onUpdateMaterial { cur ->
+                cur.copy(baseColor = floatArrayOf(r, g, b, cur.baseColor.getOrElse(3) { 1f }))
+            }
         }
     )
-    LabeledCompactSlider(
-        label = "Red",
-        value = r,
-        valueRange = 0f..1f,
-        valueText = "${(r * 255).roundToInt()}",
-        accentColor = Color(0xFFFF6B6B),
-        enabled = !selectedNode.locked,
-        onValueChange = { nr -> onUpdateMaterial { cur -> cur.copy(baseColor = floatArrayOf(nr, g, b, a)) } }
-    )
-    LabeledCompactSlider(
-        label = "Green",
-        value = g,
-        valueRange = 0f..1f,
-        valueText = "${(g * 255).roundToInt()}",
-        accentColor = Color(0xFF69DB7C),
-        enabled = !selectedNode.locked,
-        onValueChange = { ng -> onUpdateMaterial { cur -> cur.copy(baseColor = floatArrayOf(r, ng, b, a)) } }
-    )
-    LabeledCompactSlider(
-        label = "Blue",
-        value = b,
-        valueRange = 0f..1f,
-        valueText = "${(b * 255).roundToInt()}",
-        accentColor = Color(0xFF4DABF7),
-        enabled = !selectedNode.locked,
-        onValueChange = { nb -> onUpdateMaterial { cur -> cur.copy(baseColor = floatArrayOf(r, g, nb, a)) } }
+    TextureSlotRow(
+        label = "Albedo Texture",
+        uri = mat.albedoTextureUri,
+        onPick = { pickTexture("albedo") },
+        onClear = { onUpdateMaterial { it.copy(albedoTextureUri = null) } }
     )
 
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
+    // 3. Metallic & Roughness
+    Text(
+        text = "Metallic & Roughness",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
     LabeledCompactSlider(
         label = "Metallic",
-        value = mat.metallic.coerceIn(0f, 1f),
+        value = mat.metallic,
         valueRange = 0f..1f,
         valueText = "${(mat.metallic * 100).roundToInt()}%",
-        enabled = !selectedNode.locked,
-        onValueChange = { v -> onUpdateMaterial { cur -> cur.copy(metallic = v) } }
+        onValueChange = { m -> onUpdateMaterial { it.copy(metallic = m) } }
+    )
+    TextureSlotRow(
+        label = "Metallic Map",
+        uri = mat.metallicTextureUri,
+        onPick = { pickTexture("metallic") },
+        onClear = { onUpdateMaterial { it.copy(metallicTextureUri = null) } }
     )
     LabeledCompactSlider(
         label = "Roughness",
-        value = mat.roughness.coerceIn(0.04f, 1f),
-        valueRange = 0.04f..1f,
+        value = mat.roughness,
+        valueRange = 0.02f..1f,
         valueText = "${(mat.roughness * 100).roundToInt()}%",
-        enabled = !selectedNode.locked,
-        onValueChange = { v -> onUpdateMaterial { cur -> cur.copy(roughness = v) } }
+        onValueChange = { r -> onUpdateMaterial { it.copy(roughness = r) } }
     )
-    LabeledCompactSlider(
-        label = "Emissive Strength",
-        value = mat.emissiveStrength.coerceIn(0f, 5f),
-        valueRange = 0f..5f,
-        valueText = String.format(Locale.US, "%.2f", mat.emissiveStrength),
-        enabled = !selectedNode.locked,
-        onValueChange = { strength ->
-            onUpdateMaterial { cur ->
-                cur.copy(
-                    emissiveStrength = strength,
-                    emissiveColor = floatArrayOf(r, g, b)
-                )
-            }
-        }
-    )
-    LabeledCompactSlider(
-        label = "Opacity",
-        value = mat.opacity.coerceIn(0.05f, 1f),
-        valueRange = 0.05f..1f,
-        valueText = "${(mat.opacity * 100).roundToInt()}%",
-        enabled = !selectedNode.locked,
-        onValueChange = { opacity ->
-            onUpdateMaterial { cur ->
-                cur.copy(
-                    opacity = opacity,
-                    baseColor = floatArrayOf(r, g, b, opacity)
-                )
-            }
-        }
+    TextureSlotRow(
+        label = "Roughness Map",
+        uri = mat.roughnessTextureUri,
+        onPick = { pickTexture("roughness") },
+        onClear = { onUpdateMaterial { it.copy(roughnessTextureUri = null) } }
     )
 
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+    // 4. Normal Map & Ambient Occlusion (AO)
+    Text(
+        text = "Normal & Ambient Occlusion",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
+    TextureSlotRow(
+        label = "Normal Map",
+        uri = mat.normalTextureUri,
+        onPick = { pickTexture("normal") },
+        onClear = { onUpdateMaterial { it.copy(normalTextureUri = null) } }
+    )
+    if (!mat.normalTextureUri.isNullOrBlank()) {
+        LabeledCompactSlider(
+            label = "Normal Scale",
+            value = mat.normalScale,
+            valueRange = 0f..3f,
+            valueText = String.format("%.2f", mat.normalScale),
+            onValueChange = { ns -> onUpdateMaterial { it.copy(normalScale = ns) } }
+        )
+    }
+    TextureSlotRow(
+        label = "AO Texture",
+        uri = mat.aoTextureUri,
+        onPick = { pickTexture("ao") },
+        onClear = { onUpdateMaterial { it.copy(aoTextureUri = null) } }
+    )
+    if (!mat.aoTextureUri.isNullOrBlank()) {
+        LabeledCompactSlider(
+            label = "AO Strength",
+            value = mat.aoStrength,
+            valueRange = 0f..1f,
+            valueText = "${(mat.aoStrength * 100).roundToInt()}%",
+            onValueChange = { ao -> onUpdateMaterial { it.copy(aoStrength = ao) } }
+        )
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+    // 5. Emission
+    Text(
+        text = "Emission",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
+    LabeledCompactSlider(
+        label = "Emission Energy",
+        value = mat.emissiveStrength,
+        valueRange = 0f..8f,
+        valueText = String.format("%.2f", mat.emissiveStrength),
+        onValueChange = { e ->
+            onUpdateMaterial { cur ->
+                val hasColor = cur.emissiveColor.any { it > 0.01f }
+                val eCol = if (hasColor) cur.emissiveColor else floatArrayOf(
+                    cur.baseColor.getOrElse(0) { 1f },
+                    cur.baseColor.getOrElse(1) { 1f },
+                    cur.baseColor.getOrElse(2) { 1f }
+                )
+                cur.copy(emissiveStrength = e, emissiveColor = eCol)
+            }
+        }
+    )
+    TextureSlotRow(
+        label = "Emission Texture",
+        uri = mat.emissiveTextureUri,
+        onPick = { pickTexture("emissive") },
+        onClear = { onUpdateMaterial { it.copy(emissiveTextureUri = null) } }
+    )
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+    // 6. UV1 Tiling & Offset
+    Text(
+        text = "UV1 Scale & Offset",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
+    LabeledCompactSlider(
+        label = "UV Scale X",
+        value = mat.uvScaleX,
+        valueRange = 0.1f..12f,
+        valueText = String.format("%.1fx", mat.uvScaleX),
+        onValueChange = { sx -> onUpdateMaterial { it.copy(uvScaleX = sx) } }
+    )
+    LabeledCompactSlider(
+        label = "UV Scale Y",
+        value = mat.uvScaleY,
+        valueRange = 0.1f..12f,
+        valueText = String.format("%.1fx", mat.uvScaleY),
+        onValueChange = { sy -> onUpdateMaterial { it.copy(uvScaleY = sy) } }
+    )
+    LabeledCompactSlider(
+        label = "UV Offset X",
+        value = mat.uvOffsetX,
+        valueRange = -2f..2f,
+        valueText = String.format("%.2f", mat.uvOffsetX),
+        onValueChange = { ox -> onUpdateMaterial { it.copy(uvOffsetX = ox) } }
+    )
+    LabeledCompactSlider(
+        label = "UV Offset Y",
+        value = mat.uvOffsetY,
+        valueRange = -2f..2f,
+        valueText = String.format("%.2f", mat.uvOffsetY),
+        onValueChange = { oy -> onUpdateMaterial { it.copy(uvOffsetY = oy) } }
+    )
 
     CompactSwitchRow(
-        label = "Wireframe Overlay",
+        label = "Wireframe Shading",
         checked = isWireframeMode,
-        enabled = true,
         onCheckedChange = onToggleWireframeOverlay
     )
+}
+
+@Composable
+private fun TextureSlotRow(
+    label: String,
+    uri: String?,
+    onPick: () -> Unit,
+    onClear: () -> Unit
+) {
+    val hasImage = !uri.isNullOrBlank()
+    val shortName = remember(uri) {
+        if (uri.isNullOrBlank()) "None"
+        else uri.substringAfterLast('/').substringAfterLast(':').take(16)
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            1.dp,
+            if (hasImage) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onPick)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = if (hasImage) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.size(26.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Image,
+                        contentDescription = label,
+                        tint = if (hasImage) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Text(
+                    text = if (hasImage) shortName else "Tap to load image...",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = if (hasImage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (hasImage) {
+                Surface(
+                    onClick = onClear,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear $label",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2880,6 +3331,34 @@ private fun LightSectionContent(
         enabled = !node.locked,
         onCheckedChange = { cast -> onUpdateLight { it.copy(castShadows = cast) } }
     )
+    if (light.castShadows && light.kind != LightKind.HEMISPHERE && light.kind != LightKind.POINT) {
+        LabeledCompactSlider(
+            label = "Shadow Bias",
+            value = light.shadowBias,
+            valueRange = 0.0001f..0.01f,
+            valueText = String.format("%.4f", light.shadowBias),
+            enabled = !node.locked,
+            onValueChange = { b -> onUpdateLight { it.copy(shadowBias = b) } }
+        )
+        LabeledCompactSlider(
+            label = "Shadow Normal Bias",
+            value = light.shadowNormalBias,
+            valueRange = 0.0f..2.0f,
+            valueText = String.format("%.2f", light.shadowNormalBias),
+            enabled = !node.locked,
+            onValueChange = { nb -> onUpdateLight { it.copy(shadowNormalBias = nb) } }
+        )
+        if (light.kind == LightKind.DIRECTIONAL) {
+            LabeledCompactSlider(
+                label = "Shadow Distance",
+                value = light.shadowFar,
+                valueRange = 8f..100f,
+                valueText = "${light.shadowFar.roundToInt()} m",
+                enabled = !node.locked,
+                onValueChange = { sf -> onUpdateLight { it.copy(shadowFar = sf) } }
+            )
+        }
+    }
 }
 
 // ============================================================================
@@ -2889,68 +3368,155 @@ private fun LightSectionContent(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SculptSectionContent(
+    selectedNode: SceneNode?,
     activeBrush: SculptBrush,
     brushRadius: Float,
     brushStrength: Float,
+    invert: Boolean,
+    symmetryX: Boolean,
+    symmetryY: Boolean,
+    symmetryZ: Boolean,
+    falloff: SculptFalloff,
     onSelectBrush: (SculptBrush) -> Unit,
     onChangeRadius: (Float) -> Unit,
-    onChangeStrength: (Float) -> Unit
+    onChangeStrength: (Float) -> Unit,
+    onToggleInvert: (Boolean) -> Unit,
+    onToggleSymmetryX: (Boolean) -> Unit,
+    onToggleSymmetryY: (Boolean) -> Unit,
+    onToggleSymmetryZ: (Boolean) -> Unit,
+    onSelectFalloff: (SculptFalloff) -> Unit,
+    onSubdivideForSculpt: () -> Unit
 ) {
-    val brushLabels = remember {
-        listOf(
-            SculptBrush.GRAB to "Grab",
-            SculptBrush.INFLATE to "Inflate",
-            SculptBrush.SMOOTH to "Smooth",
-            SculptBrush.CREASE to "Crease",
-            SculptBrush.FLATTEN to "Flatten"
+    val mesh = selectedNode?.mesh
+    if (selectedNode == null || mesh == null) {
+        Text(
+            text = "Tap any mesh in the viewport or Hierarchy to sculpt. Tip: use Subdivide below to add detail to low-poly shapes.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-    }
-
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        brushLabels.forEach { (brush, label) ->
-            val selected = activeBrush == brush
-            FilterChip(
-                selected = selected,
-                onClick = { onSelectBrush(brush) },
-                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                leadingIcon = if (selected) {
-                    {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoFixHigh,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                } else {
-                    null
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
-                modifier = Modifier.height(28.dp)
-            )
+    } else {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = selectedNode.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${mesh.vertexCount} verts • ${mesh.triangleCount} tris",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (mesh.vertexCount < 150) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onSubdivideForSculpt,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("Subdivide", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 
+    CompactChoiceChips(
+        label = "Brushes",
+        options = listOf(
+            SculptBrush.DRAW to "Draw",
+            SculptBrush.CLAY to "Clay",
+            SculptBrush.GRAB to "Grab",
+            SculptBrush.INFLATE to "Inflate",
+            SculptBrush.PINCH to "Pinch",
+            SculptBrush.SMOOTH to "Smooth",
+            SculptBrush.CREASE to "Crease",
+            SculptBrush.FLATTEN to "Flatten"
+        ),
+        selectedValue = activeBrush,
+        onSelect = onSelectBrush
+    )
+
     LabeledCompactSlider(
-        label = "Radius",
-        value = brushRadius.coerceIn(0.05f, 3.0f),
-        valueRange = 0.05f..3.0f,
-        valueText = String.format(Locale.US, "%.2f m", brushRadius),
+        label = "Brush Radius",
+        value = brushRadius,
+        valueRange = 0.05f..3.5f,
+        valueText = String.format("%.2f m", brushRadius),
         onValueChange = onChangeRadius
     )
     LabeledCompactSlider(
-        label = "Strength",
-        value = brushStrength.coerceIn(0.05f, 1.0f),
-        valueRange = 0.05f..1.0f,
+        label = "Brush Strength",
+        value = brushStrength,
+        valueRange = 0.02f..1.5f,
         valueText = "${(brushStrength * 100).roundToInt()}%",
         onValueChange = onChangeStrength
     )
+
+    CompactSwitchRow(
+        label = "Invert / Subtract (-)",
+        checked = invert,
+        onCheckedChange = onToggleInvert
+    )
+
+    CompactChoiceChips(
+        label = "Falloff Curve",
+        options = listOf(
+            SculptFalloff.SMOOTH to "Smooth",
+            SculptFalloff.SHARP to "Sharp",
+            SculptFalloff.CONSTANT to "Constant"
+        ),
+        selectedValue = falloff,
+        onSelect = onSelectFalloff
+    )
+
+    Text(
+        text = "Mirror Symmetry",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        listOf(
+            Triple("X", symmetryX, onToggleSymmetryX),
+            Triple("Y", symmetryY, onToggleSymmetryY),
+            Triple("Z", symmetryZ, onToggleSymmetryZ)
+        ).forEach { (axis, enabled, onToggle) ->
+            Surface(
+                onClick = { onToggle(!enabled) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (enabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    1.dp,
+                    if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = axis,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (enabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
