@@ -1,0 +1,52 @@
+RoModel Source-Available, Contribution-Only License
+Copyright (c) 2026 LogosForge Studios (GoyDevv)
+All Rights Reserved.
+
+1. Definitions
+   "Software" refers to the RoModel source code, native libraries, assets,
+   documentation, and compiled binaries in this repository.
+   "Licensor" refers to LogosForge Studios / GoyDevv, the copyright holder.
+   "Upstream Repository" refers to https://github.com/GoyDevv/RoModel.
+   "Contribution" refers to any code, asset, fix, or documentation change
+   submitted to the Upstream Repository via a Pull Request or patch.
+
+2. Permitted Uses (View & Contribute Only)
+   Subject to strict compliance with this License, Licensor grants you a
+   limited, non-exclusive, non-transferable, revocable right ONLY to:
+   (a) View and study the Software's source code;
+   (b) Build and run the Software locally on your own personal device solely
+       for non-commercial evaluation, testing, or developing a Contribution; and
+   (c) Fork the Upstream Repository on GitHub solely for the purpose of
+       developing and submitting Contributions back to the Upstream Repository.
+
+3. Strict Prohibitions (No Copying, No Closed-Source, No Redistribution)
+   Except as expressly permitted in Section 2, you are STRICTLY PROHIBITED
+   from doing any of the following without prior written permission from
+   the Licensor:
+   (a) Copying, duplicating, cloning, or republishing the Software or any
+       substantial portion of it as a separate project, mirror, or product;
+   (b) Creating, compiling, or distributing closed-source, proprietary, or
+       rebranded derivative works, forks, or applications based on the Software;
+   (c) Redistributing, sublicensing, selling, renting, leasing, or publishing
+       source code, modified builds, or APK binaries on any website, app
+       store, or third-party repository; or
+   (d) Removing, altering, or obscuring any copyright, attribution, or
+       license notices in the Software.
+
+4. Contributions
+   By submitting a Contribution to the Upstream Repository, you agree that
+   Licensor is granted a perpetual, irrevocable, worldwide, non-exclusive,
+   royalty-free, transferable license to use, reproduce, modify, compile, and
+   distribute your Contribution as part of RoModel, and you represent that you
+   have the legal right to grant this license.
+
+5. Termination
+   This License and all rights granted under it terminate automatically and
+   immediately if you breach any of its terms.
+
+6. Disclaimer of Warranty & Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM
+   THE SOFTWARE OR THE USE OF OR INABILITY TO USE THE SOFTWARE.
