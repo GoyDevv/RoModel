@@ -331,6 +331,15 @@ object RoModelIcons {
         }.build()
     }
 
+    private inline fun icon(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =
+        ImageVector.Builder(
+            name = name,
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply(block).build()
+
     val Extrude: ImageVector by lazy {
         icon("RoModel.Extrude") {
             path(stroke = SolidColor(Color.White), strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {

@@ -1129,7 +1129,7 @@ fun InspectorPanel(
                                     )
                                 }
                                 val hasBones = state.scene.nodes.any { it.type == NodeType.BONE }
-                                if (state.interactionMode == InteractionMode.POSE || (hasBones && selectedNode.skinWeights.isNotEmpty())) {
+                                if (state.interactionMode == InteractionMode.POSE || (hasBones && selectedNode.mesh?.weights?.isNotEmpty() == true)) {
                                     CollapsibleSection(
                                         title = "Rigging & Skinning",
                                         icon = Icons.Rounded.AccessibilityNew,
@@ -3885,7 +3885,7 @@ private fun ReparentNodeDialog(
 private fun CompactSwitchRow(
     label: String,
     checked: Boolean,
-    enabled: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(

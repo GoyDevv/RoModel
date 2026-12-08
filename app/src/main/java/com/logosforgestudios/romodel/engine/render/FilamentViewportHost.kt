@@ -1,6 +1,7 @@
 package com.logosforgestudios.romodel.engine.render
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
@@ -162,7 +163,7 @@ fun FilamentViewportHost(
     val session = remember(context, settings.renderEngine) {
         FilamentBootstrap.ensureInitialized()
         runCatching {
-            FilamentSession.create(settings.renderEngine)
+            FilamentSession.create(context, settings.renderEngine)
         }.onFailure { err ->
             Log.e(FILAMENT_TAG, "Filament Engine.create() failed", err)
         }.getOrNull()
@@ -597,7 +598,7 @@ private class FilamentSession private constructor(
     private var destroyed = false
 
     companion object {
-        fun create(renderEngine: RenderEngine): FilamentSession {
+        fun create(context: Context, renderEngine: RenderEngine): FilamentSession {
             val engine = when (renderEngine) {
                 RenderEngine.FILAMENT_VULKAN -> {
                     runCatching { Engine.create(Engine.Backend.VULKAN) }
