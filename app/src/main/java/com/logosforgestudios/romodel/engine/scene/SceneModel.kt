@@ -143,7 +143,7 @@ data class PostProcessSettings(
     val screenSpaceRefraction: Boolean = true,
     // Global Filament Shadows
     val shadowingEnabled: Boolean = true,
-    val shadowType: FilamentShadowType = FilamentShadowType.PCF,
+    val shadowType: FilamentShadowType = FilamentShadowType.DPCF,
     val softShadowPenumbraScale: Float = 1.0f,
     val softShadowPenumbraRatioScale: Float = 1.0f,
     val vsmLightBleedReduction: Float = 0.15f,
@@ -345,11 +345,26 @@ enum class GizmoTool {
 }
 
 enum class SculptBrush {
+    DRAW,
+    CLAY,
     GRAB,
     INFLATE,
+    PINCH,
     SMOOTH,
     CREASE,
     FLATTEN
+}
+
+enum class SculptFalloff {
+    SMOOTH,
+    SHARP,
+    CONSTANT
+}
+
+enum class MaterialAlphaMode {
+    OPAQUE,
+    MASK,
+    BLEND
 }
 
 enum class EasingType {
@@ -393,11 +408,24 @@ data class MaterialData(
     val emissiveColor: FloatArray = floatArrayOf(0.0f, 0.0f, 0.0f),
     val emissiveStrength: Float = 0.0f,
     val opacity: Float = 1.0f,
+    val alphaMode: MaterialAlphaMode = MaterialAlphaMode.OPAQUE,
+    val alphaCutoff: Float = 0.5f,
     val doubleSided: Boolean = false,
+    val unshaded: Boolean = false,
+    val normalScale: Float = 1.0f,
+    val aoStrength: Float = 1.0f,
+    val uvScaleX: Float = 1.0f,
+    val uvScaleY: Float = 1.0f,
+    val uvOffsetX: Float = 0.0f,
+    val uvOffsetY: Float = 0.0f,
+    val castShadows: Boolean = true,
+    val receiveShadows: Boolean = true,
     val albedoTextureUri: String? = null,
     val normalTextureUri: String? = null,
     val roughnessTextureUri: String? = null,
-    val metallicTextureUri: String? = null
+    val metallicTextureUri: String? = null,
+    val aoTextureUri: String? = null,
+    val emissiveTextureUri: String? = null
 ) {
     fun deepCopy(): MaterialData = copy(
         baseColor = baseColor.copyOf(),
@@ -414,11 +442,24 @@ data class MaterialData(
             emissiveColor.contentEquals(other.emissiveColor) &&
             emissiveStrength == other.emissiveStrength &&
             opacity == other.opacity &&
+            alphaMode == other.alphaMode &&
+            alphaCutoff == other.alphaCutoff &&
             doubleSided == other.doubleSided &&
+            unshaded == other.unshaded &&
+            normalScale == other.normalScale &&
+            aoStrength == other.aoStrength &&
+            uvScaleX == other.uvScaleX &&
+            uvScaleY == other.uvScaleY &&
+            uvOffsetX == other.uvOffsetX &&
+            uvOffsetY == other.uvOffsetY &&
+            castShadows == other.castShadows &&
+            receiveShadows == other.receiveShadows &&
             albedoTextureUri == other.albedoTextureUri &&
             normalTextureUri == other.normalTextureUri &&
             roughnessTextureUri == other.roughnessTextureUri &&
-            metallicTextureUri == other.metallicTextureUri
+            metallicTextureUri == other.metallicTextureUri &&
+            aoTextureUri == other.aoTextureUri &&
+            emissiveTextureUri == other.emissiveTextureUri
     }
 
     override fun hashCode(): Int {
@@ -429,11 +470,24 @@ data class MaterialData(
         result = 31 * result + emissiveColor.contentHashCode()
         result = 31 * result + emissiveStrength.hashCode()
         result = 31 * result + opacity.hashCode()
+        result = 31 * result + alphaMode.hashCode()
+        result = 31 * result + alphaCutoff.hashCode()
         result = 31 * result + doubleSided.hashCode()
+        result = 31 * result + unshaded.hashCode()
+        result = 31 * result + normalScale.hashCode()
+        result = 31 * result + aoStrength.hashCode()
+        result = 31 * result + uvScaleX.hashCode()
+        result = 31 * result + uvScaleY.hashCode()
+        result = 31 * result + uvOffsetX.hashCode()
+        result = 31 * result + uvOffsetY.hashCode()
+        result = 31 * result + castShadows.hashCode()
+        result = 31 * result + receiveShadows.hashCode()
         result = 31 * result + (albedoTextureUri?.hashCode() ?: 0)
         result = 31 * result + (normalTextureUri?.hashCode() ?: 0)
         result = 31 * result + (roughnessTextureUri?.hashCode() ?: 0)
         result = 31 * result + (metallicTextureUri?.hashCode() ?: 0)
+        result = 31 * result + (aoTextureUri?.hashCode() ?: 0)
+        result = 31 * result + (emissiveTextureUri?.hashCode() ?: 0)
         return result
     }
 }
@@ -589,7 +643,10 @@ data class LightData(
     val range: Float = 20.0f,
     val spotInnerAngleDeg: Float = 25.0f,
     val spotOuterAngleDeg: Float = 45.0f,
-    val castShadows: Boolean = true
+    val castShadows: Boolean = true,
+    val shadowBias: Float = 0.0008f,
+    val shadowNormalBias: Float = 0.55f,
+    val shadowFar: Float = 26.0f
 ) {
     fun deepCopy(): LightData = copy(color = color.copyOf())
 
@@ -602,7 +659,10 @@ data class LightData(
             range == other.range &&
             spotInnerAngleDeg == other.spotInnerAngleDeg &&
             spotOuterAngleDeg == other.spotOuterAngleDeg &&
-            castShadows == other.castShadows
+            castShadows == other.castShadows &&
+            shadowBias == other.shadowBias &&
+            shadowNormalBias == other.shadowNormalBias &&
+            shadowFar == other.shadowFar
     }
 
     override fun hashCode(): Int {
@@ -613,6 +673,9 @@ data class LightData(
         result = 31 * result + spotInnerAngleDeg.hashCode()
         result = 31 * result + spotOuterAngleDeg.hashCode()
         result = 31 * result + castShadows.hashCode()
+        result = 31 * result + shadowBias.hashCode()
+        result = 31 * result + shadowNormalBias.hashCode()
+        result = 31 * result + shadowFar.hashCode()
         return result
     }
 }
@@ -791,7 +854,7 @@ data class StudioSettings(
     val renderScale: Float = 1.0f,
     val shadowMapSize: Int = 1024,
     val hdrQuality: FilamentQuality = FilamentQuality.MEDIUM,
-    val shadowType: FilamentShadowType = FilamentShadowType.PCF,
+    val shadowType: FilamentShadowType = FilamentShadowType.DPCF,
     val msaaSamples: Int = 0, // 0 = Off, 2 = 2x, 4 = 4x
     val taaEnabled: Boolean = false,
     val fxaaEnabled: Boolean = true,

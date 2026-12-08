@@ -3,6 +3,7 @@ package com.logosforgestudios.romodel.engine.mesh
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.SculptBrush
+import com.logosforgestudios.romodel.engine.scene.SculptFalloff
 import com.logosforgestudios.romodel.nativebridge.NativeMeshEngine
 import kotlin.math.PI
 import kotlin.math.abs
@@ -794,80 +795,36 @@ object MeshOperations {
         localHit: Vec3,
         brush: SculptBrush,
         radius: Float,
-        strength: Float
+        strength: Float,
+        invert: Boolean = false,
+        symmetryX: Boolean = false,
+        symmetryY: Boolean = false,
+        symmetryZ: Boolean = false,
+        falloff: SculptFalloff = SculptFalloff.SMOOTH,
+        dragDelta: Vec3 = Vec3.ZERO
     ): MeshData {
         val vCount = mesh.vertexCount
         if (vCount == 0 || radius <= 1e-6f || abs(strength) <= 1e-6f) return mesh.deepCopy()
 
         val outVerts = mesh.vertices.copyOf()
-        val hitArr = floatArrayOf(localHit.x, localHit.y, localHit.z)
-        var handledNatively = false
-        try {
-            val res: Any? = NativeMeshEngine.applySculptBrush(
-                outVerts,
-                mesh.normals,
-                hitArr,
-                brush.ordinal,
-                radius,
-                strength
-            )
-            when (res) {
-                is FloatArray -> if (res.size == outVerts.size) {
-                    res.copyInto(outVerts)
-                    handledNatively = true
+        val signedStrength = if (invert) -strength else strength
+
+        // Build mirror hit list for active symmetry axes
+        val hits = ArrayList<Pair<Vec3, Vec3>>(8)
+        val xSigns = if (symmetryX) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+        val ySigns = if (symmetryY) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+        val zSigns = if (symmetryZ) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+        for (sx in xSigns) {
+            for (sy in ySigns) {
+                for (sz in zSigns) {
+                    hits.add(
+                        Vec3(localHit.x * sx, localHit.y * sy, localHit.z * sz) to
+                            Vec3(dragDelta.x * sx, dragDelta.y * sy, dragDelta.z * sz)
+                    )
                 }
-                is Boolean -> handledNatively = res
-                is Unit -> handledNatively = true
             }
-        } catch (_: Throwable) {
-            handledNatively = false
         }
 
-        if (!handledNatively) {
-            applySculptFallbackKotlin(mesh, outVerts, localHit, brush, radius, strength)
-        }
-
-        return mesh.copy(vertices = outVerts).recomputeNormals()
-    }
-
-    private fun applySculptFallbackKotlin(
-        mesh: MeshData,
-        outVerts: FloatArray,
-        hit: Vec3,
-        brush: SculptBrush,
-        radius: Float,
-        strength: Float
-    ) {
-        val vCount = mesh.vertexCount
-        val rSq = radius * radius
-
-        // Precompute brush-area average normal & plane center for FLATTEN / GRAB
-        var avgNx = 0f; var avgNy = 0f; var avgNz = 0f
-        var avgPx = 0f; var avgPy = 0f; var avgPz = 0f
-        var weightSum = 0f
-        for (v in 0 until vCount) {
-            val p = v * 3
-            val dx = mesh.vertices[p] - hit.x
-            val dy = mesh.vertices[p + 1] - hit.y
-            val dz = mesh.vertices[p + 2] - hit.z
-            val dSq = dx * dx + dy * dy + dz * dz
-            if (dSq >= rSq) continue
-            val t = 1f - sqrt(dSq) / radius
-            val w = t * t * (3f - 2f * t)
-            avgNx += mesh.normals[p] * w
-            avgNy += mesh.normals[p + 1] * w
-            avgNz += mesh.normals[p + 2] * w
-            avgPx += mesh.vertices[p] * w
-            avgPy += mesh.vertices[p + 1] * w
-            avgPz += mesh.vertices[p + 2] * w
-            weightSum += w
-        }
-        if (weightSum <= 1e-6f) return
-        val nLen = sqrt(avgNx * avgNx + avgNy * avgNy + avgNz * avgNz)
-        if (nLen > 1e-8f) { avgNx /= nLen; avgNy /= nLen; avgNz /= nLen } else { avgNx = 0f; avgNy = 1f; avgNz = 0f }
-        avgPx /= weightSum; avgPy /= weightSum; avgPz /= weightSum
-
-        // Optional adjacency for SMOOTH brush
         val adj: Array<MutableList<Int>>? = if (brush == SculptBrush.SMOOTH) {
             Array<MutableList<Int>>(vCount) { ArrayList(6) }.also { table ->
                 var i = 0
@@ -881,11 +838,75 @@ object MeshOperations {
             }
         } else null
 
+        for ((hit, dDelta) in hits) {
+            applySculptPass(
+                mesh = mesh,
+                outVerts = outVerts,
+                hit = hit,
+                dragDelta = dDelta,
+                brush = brush,
+                radius = radius,
+                strength = signedStrength,
+                falloffType = falloff,
+                adj = adj
+            )
+        }
+
+        return mesh.copy(vertices = outVerts).recomputeNormals()
+    }
+
+    private fun evalSculptFalloff(t: Float, type: SculptFalloff): Float = when (type) {
+        SculptFalloff.SMOOTH -> t * t * (3f - 2f * t)
+        SculptFalloff.SHARP -> t * t * t
+        SculptFalloff.CONSTANT -> 1f
+    }
+
+    private fun applySculptPass(
+        mesh: MeshData,
+        outVerts: FloatArray,
+        hit: Vec3,
+        dragDelta: Vec3,
+        brush: SculptBrush,
+        radius: Float,
+        strength: Float,
+        falloffType: SculptFalloff,
+        adj: Array<MutableList<Int>>?
+    ) {
+        val vCount = mesh.vertexCount
+        val rSq = radius * radius
+
+        var avgNx = 0f; var avgNy = 0f; var avgNz = 0f
+        var avgPx = 0f; var avgPy = 0f; var avgPz = 0f
+        var weightSum = 0f
         for (v in 0 until vCount) {
             val p = v * 3
-            val vx = mesh.vertices[p]
-            val vy = mesh.vertices[p + 1]
-            val vz = mesh.vertices[p + 2]
+            val dx = outVerts[p] - hit.x
+            val dy = outVerts[p + 1] - hit.y
+            val dz = outVerts[p + 2] - hit.z
+            val dSq = dx * dx + dy * dy + dz * dz
+            if (dSq >= rSq) continue
+            val t = 1f - sqrt(dSq) / radius
+            val w = evalSculptFalloff(t, falloffType)
+            avgNx += mesh.normals[p] * w
+            avgNy += mesh.normals[p + 1] * w
+            avgNz += mesh.normals[p + 2] * w
+            avgPx += outVerts[p] * w
+            avgPy += outVerts[p + 1] * w
+            avgPz += outVerts[p + 2] * w
+            weightSum += w
+        }
+        if (weightSum <= 1e-6f) return
+        val nLen = sqrt(avgNx * avgNx + avgNy * avgNy + avgNz * avgNz)
+        if (nLen > 1e-8f) { avgNx /= nLen; avgNy /= nLen; avgNz /= nLen } else { avgNx = 0f; avgNy = 1f; avgNz = 0f }
+        avgPx /= weightSum; avgPy /= weightSum; avgPz /= weightSum
+
+        val snapVerts = if (brush == SculptBrush.SMOOTH) outVerts.copyOf() else outVerts
+
+        for (v in 0 until vCount) {
+            val p = v * 3
+            val vx = snapVerts[p]
+            val vy = snapVerts[p + 1]
+            val vz = snapVerts[p + 2]
             val dx = vx - hit.x
             val dy = vy - hit.y
             val dz = vz - hit.z
@@ -894,22 +915,49 @@ object MeshOperations {
 
             val dist = sqrt(dSq)
             val t = 1f - dist / radius
-            val falloff = t * t * (3f - 2f * t) // smoothstep
+            val falloff = evalSculptFalloff(t, falloffType)
             val s = falloff * strength
 
             when (brush) {
+                SculptBrush.DRAW -> {
+                    outVerts[p] = vx + avgNx * s
+                    outVerts[p + 1] = vy + avgNy * s
+                    outVerts[p + 2] = vz + avgNz * s
+                }
+                SculptBrush.CLAY -> {
+                    // Build up flat-topped clay layer toward offset plane
+                    val targetPlane = (vx - avgPx) * avgNx + (vy - avgPy) * avgNy + (vz - avgPz) * avgNz
+                    val offset = strength * 0.65f
+                    val delta = (offset - targetPlane) * falloff * 0.55f
+                    outVerts[p] = vx + avgNx * delta
+                    outVerts[p + 1] = vy + avgNy * delta
+                    outVerts[p + 2] = vz + avgNz * delta
+                }
                 SculptBrush.INFLATE -> {
                     outVerts[p] = vx + mesh.normals[p] * s
                     outVerts[p + 1] = vy + mesh.normals[p + 1] * s
                     outVerts[p + 2] = vz + mesh.normals[p + 2] * s
                 }
                 SculptBrush.GRAB -> {
-                    outVerts[p] = vx + avgNx * s
-                    outVerts[p + 1] = vy + avgNy * s
-                    outVerts[p + 2] = vz + avgNz * s
+                    val hasDrag = dragDelta.lengthSquared() > 1e-6f
+                    if (hasDrag) {
+                        val w = falloff * abs(strength).coerceIn(0.1f, 2f)
+                        outVerts[p] = vx + dragDelta.x * w
+                        outVerts[p + 1] = vy + dragDelta.y * w
+                        outVerts[p + 2] = vz + dragDelta.z * w
+                    } else {
+                        outVerts[p] = vx + avgNx * s
+                        outVerts[p + 1] = vy + avgNy * s
+                        outVerts[p + 2] = vz + avgNz * s
+                    }
+                }
+                SculptBrush.PINCH -> {
+                    val pull = (falloff * strength * 0.45f).coerceIn(-0.6f, 0.6f)
+                    outVerts[p] = vx - dx * pull
+                    outVerts[p + 1] = vy - dy * pull
+                    outVerts[p + 2] = vz - dz * pull
                 }
                 SculptBrush.CREASE -> {
-                    // Pinch horizontally toward hit center while indenting sharply along normal
                     val pinch = (falloff * 0.35f).coerceAtMost(0.5f)
                     val indent = falloff * falloff * strength
                     outVerts[p] = vx - dx * pinch - mesh.normals[p] * indent
@@ -929,7 +977,9 @@ object MeshOperations {
                         var sx = 0f; var sy = 0f; var sz = 0f
                         for (nb in nbs) {
                             val np = nb * 3
-                            sx += mesh.vertices[np]; sy += mesh.vertices[np + 1]; sz += mesh.vertices[np + 2]
+                            sx += snapVerts[np]
+                            sy += snapVerts[np + 1]
+                            sz += snapVerts[np + 2]
                         }
                         val inv = 1f / nbs.size
                         val blend = (falloff * abs(strength)).coerceIn(0f, 1f)

@@ -13,6 +13,7 @@ import com.logosforgestudios.romodel.engine.scene.EasingType
 import com.logosforgestudios.romodel.engine.scene.Keyframe
 import com.logosforgestudios.romodel.engine.scene.LightData
 import com.logosforgestudios.romodel.engine.scene.LightKind
+import com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode
 import com.logosforgestudios.romodel.engine.scene.MaterialData
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.NodeType
@@ -371,18 +372,6 @@ object ProjectStorage {
                 castShadows = true
             )
         )
-        val skyFill = SceneNode(
-            id = UUID.randomUUID().toString(),
-            name = "Sky Fill",
-            type = NodeType.LIGHT,
-            transform = Transform(position = Vec3(0.0f, 8.0f, 0.0f)),
-            light = LightData(
-                kind = LightKind.HEMISPHERE,
-                color = floatArrayOf(0.68f, 0.80f, 0.98f),
-                intensity = 0.55f,
-                castShadows = false
-            )
-        )
         val camera = SceneNode(
             id = UUID.randomUUID().toString(),
             name = "Main Camera",
@@ -394,7 +383,7 @@ object ProjectStorage {
         )
         return StudioScene(
             metadata = metadata,
-            nodes = listOf(keyLight, skyFill, camera),
+            nodes = listOf(keyLight, camera),
             ambientColor = floatArrayOf(0.20f, 0.22f, 0.26f),
             backgroundColor = floatArrayOf(0.11f, 0.12f, 0.15f)
         )
@@ -944,10 +933,23 @@ object ProjectStorage {
         put("emissiveStrength", m.emissiveStrength.toDouble())
         put("opacity", m.opacity.toDouble())
         put("doubleSided", m.doubleSided)
+        put("alphaMode", m.alphaMode.name)
+        put("alphaCutoff", m.alphaCutoff.toDouble())
+        put("unshaded", m.unshaded)
+        put("normalScale", m.normalScale.toDouble())
+        put("aoStrength", m.aoStrength.toDouble())
+        put("uvScaleX", m.uvScaleX.toDouble())
+        put("uvScaleY", m.uvScaleY.toDouble())
+        put("uvOffsetX", m.uvOffsetX.toDouble())
+        put("uvOffsetY", m.uvOffsetY.toDouble())
+        put("castShadows", m.castShadows)
+        put("receiveShadows", m.receiveShadows)
         put("albedoTextureUri", m.albedoTextureUri ?: JSONObject.NULL)
         put("normalTextureUri", m.normalTextureUri ?: JSONObject.NULL)
         put("roughnessTextureUri", m.roughnessTextureUri ?: JSONObject.NULL)
         put("metallicTextureUri", m.metallicTextureUri ?: JSONObject.NULL)
+        put("aoTextureUri", m.aoTextureUri ?: JSONObject.NULL)
+        put("emissiveTextureUri", m.emissiveTextureUri ?: JSONObject.NULL)
     }
 
     private fun deserializeMaterial(obj: JSONObject): MaterialData = MaterialData(
@@ -959,10 +961,23 @@ object ProjectStorage {
         emissiveStrength = obj.optDouble("emissiveStrength", 0.0).toFloat(),
         opacity = obj.optDouble("opacity", 1.0).toFloat(),
         doubleSided = obj.optBoolean("doubleSided", false),
+        alphaMode = parseEnum(obj.optString("alphaMode", null), MaterialAlphaMode.OPAQUE),
+        alphaCutoff = obj.optDouble("alphaCutoff", 0.5).toFloat(),
+        unshaded = obj.optBoolean("unshaded", false),
+        normalScale = obj.optDouble("normalScale", 1.0).toFloat(),
+        aoStrength = obj.optDouble("aoStrength", 1.0).toFloat(),
+        uvScaleX = obj.optDouble("uvScaleX", 1.0).toFloat(),
+        uvScaleY = obj.optDouble("uvScaleY", 1.0).toFloat(),
+        uvOffsetX = obj.optDouble("uvOffsetX", 0.0).toFloat(),
+        uvOffsetY = obj.optDouble("uvOffsetY", 0.0).toFloat(),
+        castShadows = obj.optBoolean("castShadows", true),
+        receiveShadows = obj.optBoolean("receiveShadows", true),
         albedoTextureUri = if (obj.isNull("albedoTextureUri")) null else obj.optString("albedoTextureUri", null),
         normalTextureUri = if (obj.isNull("normalTextureUri")) null else obj.optString("normalTextureUri", null),
         roughnessTextureUri = if (obj.isNull("roughnessTextureUri")) null else obj.optString("roughnessTextureUri", null),
-        metallicTextureUri = if (obj.isNull("metallicTextureUri")) null else obj.optString("metallicTextureUri", null)
+        metallicTextureUri = if (obj.isNull("metallicTextureUri")) null else obj.optString("metallicTextureUri", null),
+        aoTextureUri = if (obj.isNull("aoTextureUri")) null else obj.optString("aoTextureUri", null),
+        emissiveTextureUri = if (obj.isNull("emissiveTextureUri")) null else obj.optString("emissiveTextureUri", null)
     )
 
     private fun serializeMesh(mesh: MeshData): JSONObject = JSONObject().apply {
@@ -1038,6 +1053,9 @@ object ProjectStorage {
         put("spotInnerAngleDeg", light.spotInnerAngleDeg.toDouble())
         put("spotOuterAngleDeg", light.spotOuterAngleDeg.toDouble())
         put("castShadows", light.castShadows)
+        put("shadowBias", light.shadowBias.toDouble())
+        put("shadowNormalBias", light.shadowNormalBias.toDouble())
+        put("shadowFar", light.shadowFar.toDouble())
     }
 
     private fun deserializeLight(obj: JSONObject): LightData = LightData(
@@ -1047,7 +1065,10 @@ object ProjectStorage {
         range = obj.optDouble("range", 20.0).toFloat(),
         spotInnerAngleDeg = obj.optDouble("spotInnerAngleDeg", 25.0).toFloat(),
         spotOuterAngleDeg = obj.optDouble("spotOuterAngleDeg", 45.0).toFloat(),
-        castShadows = obj.optBoolean("castShadows", true)
+        castShadows = obj.optBoolean("castShadows", true),
+        shadowBias = obj.optDouble("shadowBias", 0.0008).toFloat(),
+        shadowNormalBias = obj.optDouble("shadowNormalBias", 0.55).toFloat(),
+        shadowFar = obj.optDouble("shadowFar", 26.0).toFloat()
     )
 
     private fun serializeBone(bone: BoneData): JSONObject = JSONObject().apply {

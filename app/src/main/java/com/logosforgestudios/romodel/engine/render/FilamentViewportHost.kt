@@ -561,6 +561,7 @@ fun FilamentViewportHost(
  * and mobile-optimized PostProcessSettings + ShadingMode application.
  */
 private class FilamentSession private constructor(
+    val appContext: Context,
     val engine: Engine,
     val filamentRenderer: Renderer,
     val filamentScene: Scene,
@@ -640,6 +641,7 @@ private class FilamentSession private constructor(
             val resourceLoader = ResourceLoader(engine)
 
             return FilamentSession(
+                appContext = context.applicationContext,
                 engine = engine,
                 filamentRenderer = filamentRenderer,
                 filamentScene = filamentScene,
@@ -667,7 +669,8 @@ private class FilamentSession private constructor(
                 val glbBytes = ModelExchange.exportGlbToBytes(
                     scene = scene,
                     useNodeIdsAsNames = true,
-                    includeStudioGrid = showGrid
+                    includeStudioGrid = showGrid,
+                    context = appContext
                 )
                 if (glbBytes.isEmpty()) return
 
@@ -683,12 +686,18 @@ private class FilamentSession private constructor(
                     asset.releaseSourceData()
                     val gridEntity = asset.getFirstEntityByName("__ROMODEL_FLOOR_GRID__")
                     val rm = engine.renderableManager
+                    val nodeByEntity = HashMap<Int, com.logosforgestudios.romodel.engine.scene.SceneNode>()
+                    for (n in scene.nodes) {
+                        val ent = asset.getFirstEntityByName(n.id)
+                        if (ent != 0) nodeByEntity[ent] = n
+                    }
                     for (ent in asset.entities) {
                         if (rm.hasComponent(ent)) {
                             val ri = rm.getInstance(ent)
                             val isGrid = (ent == gridEntity)
-                            rm.setCastShadows(ri, !isGrid)
-                            rm.setReceiveShadows(ri, !isGrid)
+                            val nodeMat = nodeByEntity[ent]?.material
+                            rm.setCastShadows(ri, !isGrid && (nodeMat?.castShadows ?: true))
+                            rm.setReceiveShadows(ri, !isGrid && (nodeMat?.receiveShadows ?: true))
                         }
                     }
                     filamentScene.addEntities(asset.entities)
@@ -723,7 +732,7 @@ private class FilamentSession private constructor(
 
     fun syncLightsAndEnvironmentIfNeeded(scene: StudioScene, shadingMode: ShadingMode, shadowMapSize: Int) {
         if (destroyed) return
-        val clampedShadowMapSize = shadowMapSize.coerceIn(512, 2048)
+        val clampedShadowMapSize = shadowMapSize.coerceIn(512, 4096)
         if (scene === lastLightScene &&
             shadingMode == lastLightShadingMode &&
             clampedShadowMapSize == lastShadowMapSize &&
@@ -747,17 +756,23 @@ private class FilamentSession private constructor(
             }
             activeLightEntities.clear()
 
-            val shadowOpts = LightManager.ShadowOptions().apply {
+            fun buildShadowOptions(
+                bias: Float = 0.0008f,
+                nBias: Float = 0.55f,
+                farHint: Float = 26f,
+                cascades: Int = 4
+            ): LightManager.ShadowOptions = LightManager.ShadowOptions().apply {
                 mapSize = clampedShadowMapSize
-                constantBias = 0.001f
-                normalBias = 1.0f
-                shadowNearHint = 0.5f
-                shadowFarHint = 80f
-                shadowCascades = 2
+                constantBias = bias.coerceIn(0.0001f, 0.05f)
+                normalBias = nBias.coerceIn(0.0f, 3.0f)
+                shadowNearHint = 0.25f
+                shadowFarHint = farHint.coerceIn(6f, 120f)
+                shadowCascades = cascades.coerceIn(1, 4)
                 stable = true
                 lispsm = true
                 screenSpaceContactShadows = false
             }
+            val defaultShadowOpts = buildShadowOptions()
 
             val isMatCap = shadingMode == ShadingMode.MATCAP
             val isSolid = shadingMode == ShadingMode.SOLID
@@ -770,7 +785,7 @@ private class FilamentSession private constructor(
                     .intensity(95_000f)
                     .direction(-0.42f, -0.78f, -0.46f)
                     .castShadows(true)
-                    .shadowOptions(shadowOpts)
+                    .shadowOptions(defaultShadowOpts)
                     .build(engine, keyEntity)
                 filamentScene.addEntity(keyEntity)
                 activeLightEntities.add(keyEntity)
@@ -820,7 +835,7 @@ private class FilamentSession private constructor(
                             .intensity(light.intensity.coerceAtLeast(0.05f) * 65_000f)
                             .direction(dir.x, dir.y, dir.z)
                             .castShadows(light.castShadows)
-                            .shadowOptions(shadowOpts)
+                            .shadowOptions(buildShadowOptions(light.shadowBias, light.shadowNormalBias, light.shadowFar, 4))
                             .build(engine, entity)
                     }
                     LightKind.POINT -> {
@@ -843,7 +858,7 @@ private class FilamentSession private constructor(
                             .falloff(light.range.coerceAtLeast(1.0f))
                             .spotLightCone(innerRad, outerRad)
                             .castShadows(light.castShadows)
-                            .shadowOptions(shadowOpts)
+                            .shadowOptions(buildShadowOptions(light.shadowBias, light.shadowNormalBias, light.range.coerceIn(6f, 120f), 1))
                             .build(engine, entity)
                     }
                     LightKind.AREA -> {
@@ -855,7 +870,7 @@ private class FilamentSession private constructor(
                             .falloff(light.range.coerceAtLeast(1.5f))
                             .spotLightCone(0.42f, 1.15f)
                             .castShadows(light.castShadows)
-                            .shadowOptions(shadowOpts)
+                            .shadowOptions(buildShadowOptions(light.shadowBias, light.shadowNormalBias, light.range.coerceIn(6f, 120f), 1))
                             .build(engine, entity)
                     }
                     LightKind.HEMISPHERE -> Unit
@@ -866,15 +881,17 @@ private class FilamentSession private constructor(
                 directLightCount++
             }
 
-            // Fallback studio key light if scene has no directional/point/spot/area lights
-            if (directLightCount == 0) {
+            // Only spawn a fallback studio light if the scene has NO light nodes at all.
+            // If the user explicitly disabled (unchecked) their lights in Hierarchy, respect that!
+            val hasAnyLightNode = scene.nodes.any { it.type == NodeType.LIGHT }
+            if (directLightCount == 0 && !hasAnyLightNode) {
                 val fallbackEntity = EntityManager.get().create()
                 LightManager.Builder(LightManager.Type.DIRECTIONAL)
                     .color(1.0f, 0.98f, 0.95f)
                     .intensity(85_000f)
                     .direction(-0.48f, -0.78f, -0.40f)
                     .castShadows(true)
-                    .shadowOptions(shadowOpts)
+                    .shadowOptions(defaultShadowOpts)
                     .build(engine, fallbackEntity)
                 filamentScene.addEntity(fallbackEntity)
                 activeLightEntities.add(fallbackEntity)
@@ -1073,14 +1090,9 @@ private class FilamentSession private constructor(
                 ssctIntensity = pp.ssctIntensity
             }
 
-            // Global Filament Shadows (PCF / VSM / DPCF / PCSS)
-            val effectiveShadowType = if (pp.shadowType != FilamentShadowType.PCF) {
-                pp.shadowType
-            } else {
-                settings.shadowType
-            }
+            // Global Filament Shadows (PCF / VSM / DPCF / PCSS) — Properties panel always drives view directly
             view.setShadowingEnabled(pp.shadowingEnabled)
-            view.setShadowType(effectiveShadowType.toFilamentShadowType())
+            view.setShadowType(pp.shadowType.toFilamentShadowType())
             view.softShadowOptions = view.softShadowOptions.apply {
                 penumbraScale = pp.softShadowPenumbraScale
                 penumbraRatioScale = pp.softShadowPenumbraRatioScale
@@ -1376,10 +1388,13 @@ private class FilamentSession private constructor(
         h = h * 31 + scene.postProcess.ambientIntensity.toBits()
         h = h * 31 + scene.postProcess.environmentPreset.ordinal
         for (node in scene.nodes) {
-            if (!node.visible || node.type != NodeType.LIGHT) continue
+            if (node.type != NodeType.LIGHT) continue
             h = h * 31 + node.id.hashCode()
-            h = h * 31 + node.transform.hashCode()
-            h = h * 31 + (node.light?.hashCode() ?: 0)
+            h = h * 31 + if (node.visible) 1 else 0
+            if (node.visible) {
+                h = h * 31 + node.transform.hashCode()
+                h = h * 31 + (node.light?.hashCode() ?: 0)
+            }
         }
         return h
     }

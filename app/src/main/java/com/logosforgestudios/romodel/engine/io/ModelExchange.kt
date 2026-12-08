@@ -6,6 +6,11 @@ import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.scene.AnimationClip
 import com.logosforgestudios.romodel.engine.scene.EasingType
 import com.logosforgestudios.romodel.engine.scene.LightKind
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode
 import com.logosforgestudios.romodel.engine.scene.MaterialData
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.NodeType
@@ -406,14 +411,20 @@ object ModelExchange {
     fun exportGlbToBytes(
         scene: StudioScene,
         useNodeIdsAsNames: Boolean = false,
-        includeStudioGrid: Boolean = false
+        includeStudioGrid: Boolean = false,
+        context: Context? = null
     ): ByteArray {
         val binStream = ByteArrayOutputStream(8192)
         val bufferViews = JSONArray()
         val accessors = JSONArray()
+        val imagesJson = JSONArray()
+        val texturesJson = JSONArray()
+        val samplersJson = JSONArray()
         val materials = JSONArray()
         val meshes = JSONArray()
         val nodesJson = JSONArray()
+        val textureCache = HashMap<String, Int>()
+        var usesUnlit = includeStudioGrid
 
         fun appendBufferView(rawBytes: ByteArray, target: Int?): Int {
             // Pad current BIN stream to 4-byte boundary
@@ -458,6 +469,117 @@ object ModelExchange {
             return accIndex
         }
 
+        fun ensureSampler(): Int {
+            if (samplersJson.length() == 0) {
+                samplersJson.put(JSONObject().apply {
+                    put("magFilter", 9729) // LINEAR
+                    put("minFilter", 9987) // LINEAR_MIPMAP_LINEAR
+                    put("wrapS", 10497) // REPEAT
+                    put("wrapT", 10497) // REPEAT
+                })
+            }
+            return 0
+        }
+
+        fun loadImagePngBytes(uriStr: String?, maxDim: Int = 1024): Pair<ByteArray, String>? {
+            if (uriStr.isNullOrBlank() || context == null) return null
+            return runCatching {
+                val uri = Uri.parse(uriStr)
+                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@runCatching null
+                if (raw.isEmpty()) return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                var sample = 1
+                while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts) ?: return@runCatching null
+                val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
+                    val scale = maxDim.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
+                    val nw = (bmp.width * scale).toInt().coerceAtLeast(1)
+                    val nh = (bmp.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(bmp, nw, nh, true).also { if (it !== bmp) bmp.recycle() }
+                } else bmp
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.PNG, 92, baos)
+                scaled.recycle()
+                baos.toByteArray() to "image/png"
+            }.getOrNull()
+        }
+
+        fun embedTextureFromUri(uriStr: String?): Int? {
+            if (uriStr.isNullOrBlank()) return null
+            textureCache[uriStr]?.let { return it }
+            val loaded = loadImagePngBytes(uriStr) ?: return null
+            val bvIdx = appendBufferView(loaded.first, null)
+            val imgIdx = imagesJson.length()
+            imagesJson.put(JSONObject().apply {
+                put("bufferView", bvIdx)
+                put("mimeType", loaded.second)
+            })
+            val texIdx = texturesJson.length()
+            texturesJson.put(JSONObject().apply {
+                put("sampler", ensureSampler())
+                put("source", imgIdx)
+            })
+            textureCache[uriStr] = texIdx
+            return texIdx
+        }
+
+        fun embedMetallicRoughnessPacked(roughUri: String?, metalUri: String?, baseRough: Float, baseMetal: Float): Int? {
+            if (roughUri.isNullOrBlank() && metalUri.isNullOrBlank()) return null
+            if (context == null) return null
+            val key = "MR|${roughUri.orEmpty()}|${metalUri.orEmpty()}|$baseRough|$baseMetal"
+            textureCache[key]?.let { return it }
+            val packedBytes = runCatching {
+                fun decodeBmp(uriStr: String?): Bitmap? {
+                    if (uriStr.isNullOrBlank()) return null
+                    val raw = context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() } ?: return null
+                    val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                    return BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
+                }
+                val rBmp = decodeBmp(roughUri)
+                val mBmp = decodeBmp(metalUri)
+                if (rBmp == null && mBmp == null) return@runCatching null
+                val targetW = (rBmp?.width ?: mBmp!!.width).coerceAtMost(1024).coerceAtLeast(1)
+                val targetH = (rBmp?.height ?: mBmp!!.height).coerceAtMost(1024).coerceAtLeast(1)
+                val rScaled = rBmp?.let { if (it.width != targetW || it.height != targetH) Bitmap.createScaledBitmap(it, targetW, targetH, true).also { s -> if (s !== it) it.recycle() } else it }
+                val mScaled = mBmp?.let { if (it.width != targetW || it.height != targetH) Bitmap.createScaledBitmap(it, targetW, targetH, true).also { s -> if (s !== it) it.recycle() } else it }
+                val n = targetW * targetH
+                val rPx = if (rScaled != null) IntArray(n).also { rScaled.getPixels(it, 0, targetW, 0, 0, targetW, targetH); rScaled.recycle() } else null
+                val mPx = if (mScaled != null) IntArray(n).also { mScaled.getPixels(it, 0, targetW, 0, 0, targetW, targetH); mScaled.recycle() } else null
+                val outPx = IntArray(n)
+                val defG = (baseRough.coerceIn(0f, 1f) * 255f).toInt()
+                val defB = (baseMetal.coerceIn(0f, 1f) * 255f).toInt()
+                for (i in 0 until n) {
+                    val g = if (rPx != null) ((rPx[i] shr 8) and 0xFF) else defG
+                    val b = if (mPx != null) (mPx[i] and 0xFF) else defB
+                    outPx[i] = (0xFF shl 24) or (255 shl 16) or (g shl 8) or b
+                }
+                val outBmp = Bitmap.createBitmap(outPx, targetW, targetH, Bitmap.Config.ARGB_8888)
+                val baos = ByteArrayOutputStream()
+                outBmp.compress(Bitmap.CompressFormat.PNG, 92, baos)
+                outBmp.recycle()
+                baos.toByteArray()
+            }.getOrNull() ?: return null
+            val bvIdx = appendBufferView(packedBytes, null)
+            val imgIdx = imagesJson.length()
+            imagesJson.put(JSONObject().apply {
+                put("bufferView", bvIdx)
+                put("mimeType", "image/png")
+            })
+            val texIdx = texturesJson.length()
+            texturesJson.put(JSONObject().apply {
+                put("sampler", ensureSampler())
+                put("source", imgIdx)
+            })
+            textureCache[key] = texIdx
+            return texIdx
+        }
+
         val exportNodes = scene.nodes.filter { it.visible }
         val nodeIndexById = LinkedHashMap<String, Int>(exportNodes.size)
         for ((idx, node) in exportNodes.withIndex()) {
@@ -479,8 +601,24 @@ object ModelExchange {
             var gltfMeshIndex: Int? = null
             val mesh = node.mesh
             if (node.type == NodeType.MESH && mesh != null && mesh.vertexCount > 0 && mesh.triangleCount > 0) {
+                val mat = node.material
+                if (mat.unshaded) usesUnlit = true
+                val albedoTexIdx = embedTextureFromUri(mat.albedoTextureUri)
+                val mrTexIdx = embedMetallicRoughnessPacked(mat.roughnessTextureUri, mat.metallicTextureUri, mat.roughness, mat.metallic)
+                val normalTexIdx = embedTextureFromUri(mat.normalTextureUri)
+                val aoTexIdx = embedTextureFromUri(mat.aoTextureUri)
+                val emissiveTexIdx = embedTextureFromUri(mat.emissiveTextureUri)
                 val matIndex = materials.length()
-                materials.put(buildGltfMaterial(node.material))
+                materials.put(
+                    buildGltfMaterial(
+                        mat = mat,
+                        albedoTexIdx = albedoTexIdx,
+                        metallicRoughnessTexIdx = mrTexIdx,
+                        normalTexIdx = normalTexIdx,
+                        aoTexIdx = aoTexIdx,
+                        emissiveTexIdx = emissiveTexIdx
+                    )
+                )
 
                 val vCount = mesh.vertexCount
                 val posBytes = floatsToLittleEndianBytes(mesh.vertices)
@@ -496,11 +634,22 @@ object ModelExchange {
                 val normBv = appendBufferView(floatsToLittleEndianBytes(normalsArray), GL_ARRAY_BUFFER)
                 val normAcc = appendAccessor(normBv, GL_FLOAT, vCount, "VEC3")
 
-                val uvArray = if (mesh.uvs.size == vCount * 2) {
+                val rawUvs = if (mesh.uvs.size == vCount * 2) {
                     mesh.uvs
                 } else {
                     FloatArray(vCount * 2)
                 }
+                val hasUvTransform = mat.uvScaleX != 1.0f || mat.uvScaleY != 1.0f || mat.uvOffsetX != 0.0f || mat.uvOffsetY != 0.0f
+                val uvArray = if (hasUvTransform) {
+                    FloatArray(vCount * 2).also { out ->
+                        var ui = 0
+                        while (ui + 1 < out.size) {
+                            out[ui] = rawUvs[ui] * mat.uvScaleX + mat.uvOffsetX
+                            out[ui + 1] = rawUvs[ui + 1] * mat.uvScaleY + mat.uvOffsetY
+                            ui += 2
+                        }
+                    }
+                } else rawUvs
                 val uvBv = appendBufferView(floatsToLittleEndianBytes(uvArray), GL_ARRAY_BUFFER)
                 val uvAcc = appendAccessor(uvBv, GL_FLOAT, vCount, "VEC2")
 
@@ -663,6 +812,9 @@ object ModelExchange {
             if (nodesJson.length() > 0) put("nodes", nodesJson)
             if (meshes.length() > 0) put("meshes", meshes)
             if (materials.length() > 0) put("materials", materials)
+            if (texturesJson.length() > 0) put("textures", texturesJson)
+            if (imagesJson.length() > 0) put("images", imagesJson)
+            if (samplersJson.length() > 0) put("samplers", samplersJson)
             if (accessors.length() > 0) put("accessors", accessors)
             if (bufferViews.length() > 0) put("bufferViews", bufferViews)
             if (binBytes.isNotEmpty()) {
@@ -671,7 +823,7 @@ object ModelExchange {
                 }))
             }
             if (animationsJson.length() > 0) put("animations", animationsJson)
-            if (includeStudioGrid) {
+            if (usesUnlit) {
                 put("extensionsUsed", JSONArray().put("KHR_materials_unlit"))
             }
         }
@@ -1190,7 +1342,14 @@ object ModelExchange {
         )
     }
 
-    private fun buildGltfMaterial(mat: MaterialData): JSONObject {
+    private fun buildGltfMaterial(
+        mat: MaterialData,
+        albedoTexIdx: Int? = null,
+        metallicRoughnessTexIdx: Int? = null,
+        normalTexIdx: Int? = null,
+        aoTexIdx: Int? = null,
+        emissiveTexIdx: Int? = null
+    ): JSONObject {
         val r = mat.baseColor.getOrElse(0) { 0.8f }.coerceIn(0f, 1f)
         val g = mat.baseColor.getOrElse(1) { 0.8f }.coerceIn(0f, 1f)
         val b = mat.baseColor.getOrElse(2) { 0.8f }.coerceIn(0f, 1f)
@@ -1199,21 +1358,59 @@ object ModelExchange {
         val eg = (mat.emissiveColor.getOrElse(1) { 0f } * mat.emissiveStrength).coerceIn(0f, 1f)
         val eb = (mat.emissiveColor.getOrElse(2) { 0f } * mat.emissiveStrength).coerceIn(0f, 1f)
 
+        val resolvedAlphaMode = when {
+            mat.alphaMode == MaterialAlphaMode.MASK -> "MASK"
+            mat.alphaMode == MaterialAlphaMode.BLEND || a < 0.999f -> "BLEND"
+            else -> "OPAQUE"
+        }
+
         return JSONObject().apply {
             put("name", mat.name)
             put("doubleSided", mat.doubleSided)
-            put("alphaMode", if (a < 0.999f) "BLEND" else "OPAQUE")
+            put("alphaMode", resolvedAlphaMode)
+            if (resolvedAlphaMode == "MASK") {
+                put("alphaCutoff", mat.alphaCutoff.coerceIn(0f, 1f).toDouble())
+            }
             put("pbrMetallicRoughness", JSONObject().apply {
                 put("baseColorFactor", JSONArray().apply {
                     put(r.toDouble()); put(g.toDouble()); put(b.toDouble()); put(a.toDouble())
                 })
-                put("metallicFactor", mat.metallic.coerceIn(0f, 1f).toDouble())
-                put("roughnessFactor", mat.roughness.coerceIn(0f, 1f).toDouble())
+                if (albedoTexIdx != null) {
+                    put("baseColorTexture", JSONObject().put("index", albedoTexIdx))
+                }
+                put("metallicFactor", if (metallicRoughnessTexIdx != null && !mat.metallicTextureUri.isNullOrBlank()) 1.0 else mat.metallic.coerceIn(0f, 1f).toDouble())
+                put("roughnessFactor", if (metallicRoughnessTexIdx != null && !mat.roughnessTextureUri.isNullOrBlank()) 1.0 else mat.roughness.coerceIn(0f, 1f).toDouble())
+                if (metallicRoughnessTexIdx != null) {
+                    put("metallicRoughnessTexture", JSONObject().put("index", metallicRoughnessTexIdx))
+                }
             })
-            if (er > 0f || eg > 0f || eb > 0f) {
+            if (normalTexIdx != null) {
+                put("normalTexture", JSONObject().apply {
+                    put("index", normalTexIdx)
+                    put("scale", mat.normalScale.coerceIn(0f, 4f).toDouble())
+                })
+            }
+            if (aoTexIdx != null) {
+                put("occlusionTexture", JSONObject().apply {
+                    put("index", aoTexIdx)
+                    put("strength", mat.aoStrength.coerceIn(0f, 1f).toDouble())
+                })
+            }
+            if (emissiveTexIdx != null) {
+                put("emissiveTexture", JSONObject().put("index", emissiveTexIdx))
+                val f = mat.emissiveStrength.coerceIn(0.05f, 1f).toDouble()
+                put("emissiveFactor", JSONArray().apply {
+                    put(if (er > 0f) er.toDouble() else f)
+                    put(if (eg > 0f) eg.toDouble() else f)
+                    put(if (eb > 0f) eb.toDouble() else f)
+                })
+            } else if (er > 0f || eg > 0f || eb > 0f) {
                 put("emissiveFactor", JSONArray().apply {
                     put(er.toDouble()); put(eg.toDouble()); put(eb.toDouble())
                 })
+            }
+            if (mat.unshaded) {
+                put("extensions", JSONObject().put("KHR_materials_unlit", JSONObject()))
             }
         }
     }
