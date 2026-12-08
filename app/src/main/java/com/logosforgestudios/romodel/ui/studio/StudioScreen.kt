@@ -15,6 +15,11 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.rounded.Exposure
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -234,7 +239,8 @@ fun StudioScreen(
                 onOpenSettings = onOpenSettings,
                 onToggleTimeline = { viewModel.toggleTimeline() },
                 onToggleHierarchy = { showHierarchy = !showHierarchy },
-                onToggleInspector = { viewModel.toggleInspector() }
+                onToggleInspector = { viewModel.toggleInspector() },
+                onShowTooltip = { viewModel.showTooltip(it) }
             )
 
             // Main 3-Pane Workspace: Left Hierarchy | Center 3D Viewport | Right Properties
@@ -348,6 +354,7 @@ fun StudioScreen(
                         onToggleSnap = {
                             onSettingsChanged(settings.copy(snapToGrid = !state.snapToGrid))
                         },
+                        onShowTooltip = { viewModel.showTooltip(it) },
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(start = 10.dp)
@@ -362,6 +369,7 @@ fun StudioScreen(
                         onResetCamera = { renderer.camera.reset() },
                         onToggleGrid = { viewModel.toggleGrid() },
                         onOpenPostFx = { viewModel.selectPostProcess() },
+                        onShowTooltip = { viewModel.showTooltip(it) },
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .padding(end = 10.dp)
@@ -382,14 +390,26 @@ fun StudioScreen(
                             EditModeActionBar(
                                 interactionMode = state.interactionMode,
                                 onSelectSubMode = { viewModel.setInteractionMode(it) },
-                                onMeshOp = { op -> viewModel.runMeshOp(op) }
+                                onMeshOp = { op -> viewModel.runMeshOp(op) },
+                                onShowTooltip = { viewModel.showTooltip(it) }
+                            )
+                        } else if (state.interactionMode == InteractionMode.SCULPT) {
+                            SculptQuickActionBar(
+                                invert = state.sculptInvert,
+                                symmetryX = state.sculptSymmetryX,
+                                onSubdivide = { viewModel.subdivideSelectedForSculpt() },
+                                onToggleInvert = { viewModel.setSculptInvert(!state.sculptInvert) },
+                                onToggleSymmetryX = { viewModel.setSculptSymmetry(x = !state.sculptSymmetryX) },
+                                onUndo = { viewModel.undo() },
+                                onShowTooltip = { viewModel.showTooltip(it) }
                             )
                         } else {
                             ObjectQuickActionBar(
                                 hasSelection = state.selectedNodeId != null,
                                 onDelete = { viewModel.deleteSelected() },
                                 onAdd = { showAddDialog = true },
-                                onDuplicate = { viewModel.duplicateSelected() }
+                                onDuplicate = { viewModel.duplicateSelected() },
+                                onShowTooltip = { viewModel.showTooltip(it) }
                             )
                         }
                     }
@@ -505,6 +525,72 @@ fun StudioScreen(
 
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun StudioTooltipIconButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    useSecondaryAccent: Boolean = false,
+    tintOverride: Color? = null,
+    containerOverride: Color? = null,
+    sizeDp: Int = 34,
+    iconSizeDp: Int = 18,
+    onClick: () -> Unit,
+    onShowTooltip: (String) -> Unit
+) {
+    val activeBg = when {
+        containerOverride != null -> containerOverride
+        useSecondaryAccent -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val activeFg = when {
+        tintOverride != null -> tintOverride
+        useSecondaryAccent -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val bg by animateColorAsState(
+        targetValue = when {
+            active -> activeBg
+            containerOverride != null -> containerOverride
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        label = "tipBtnBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = when {
+            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+            active -> activeFg
+            tintOverride != null -> tintOverride
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        label = "tipBtnFg"
+    )
+    Surface(
+        shape = RoundedCornerShape(11.dp),
+        color = bg,
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = { onShowTooltip(label) }
+            )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(iconSizeDp.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StudioTopBar(
     projectName: String,
@@ -526,7 +612,8 @@ private fun StudioTopBar(
     onOpenSettings: () -> Unit,
     onToggleTimeline: () -> Unit,
     onToggleHierarchy: () -> Unit,
-    onToggleInspector: () -> Unit
+    onToggleInspector: () -> Unit,
+    onShowTooltip: (String) -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -543,22 +630,19 @@ private fun StudioTopBar(
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Back to Hub
-                IconButton(
+                StudioTooltipIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    label = "Back to Hub",
+                    containerOverride = Color.Transparent,
+                    tintOverride = MaterialTheme.colorScheme.onSurface,
+                    sizeDp = 34,
+                    iconSizeDp = 20,
                     onClick = onBackToHub,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back to Hub",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                    onShowTooltip = onShowTooltip
+                )
 
-                // Project Name
                 Text(
                     text = projectName,
                     style = MaterialTheme.typography.titleSmall,
@@ -574,219 +658,119 @@ private fun StudioTopBar(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
-                // Undo / Redo
-                IconButton(
-                    onClick = onUndo,
+                StudioTooltipIconButton(
+                    icon = Icons.AutoMirrored.Rounded.Undo,
+                    label = "Undo",
                     enabled = canUndo,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Undo,
-                        contentDescription = "Undo",
-                        tint = if (canUndo) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onRedo,
+                    containerOverride = Color.Transparent,
+                    tintOverride = MaterialTheme.colorScheme.onSurface,
+                    iconSizeDp = 20,
+                    onClick = onUndo,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = Icons.AutoMirrored.Rounded.Redo,
+                    label = "Redo",
                     enabled = canRedo,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Redo,
-                        contentDescription = "Redo",
-                        tint = if (canRedo) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                    containerOverride = Color.Transparent,
+                    tintOverride = MaterialTheme.colorScheme.onSurface,
+                    iconSizeDp = 20,
+                    onClick = onRedo,
+                    onShowTooltip = onShowTooltip
+                )
 
                 VerticalDivider(
                     modifier = Modifier.height(22.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
-                // Shading Mode Segmented Pills with Icons
-                ShadingSegmentedPills(
+                // All-Icon Shading Mode Segmented Bar (hold any icon to see its name)
+                ShadingSegmentedIcons(
                     selected = shadingMode,
-                    onSelect = onSelectShading
+                    onSelect = onSelectShading,
+                    onShowTooltip = onShowTooltip
                 )
-
-                // + Add Tonal Button
-                FilledTonalButton(
-                    onClick = onOpenAddDialog,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "Add",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                // Export Button
-                Surface(
-                    onClick = onOpenExportDialog,
-                    shape = RoundedCornerShape(17.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FileDownload,
-                            contentDescription = "Export",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Export",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                // Save Button
-                Surface(
-                    onClick = onSave,
-                    shape = RoundedCornerShape(17.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Save,
-                            contentDescription = "Save Project",
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Save",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
 
                 VerticalDivider(
                     modifier = Modifier.height(22.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
-                // Right-side clean icon buttons: Grid, Timeline, Hierarchy, Properties, Settings
-                TopBarToggleIcon(
+                // All-Icon Primary Actions: Add, Export, Save
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.Add,
+                    label = "Add Object",
+                    active = true,
+                    iconSizeDp = 20,
+                    onClick = onOpenAddDialog,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.FileDownload,
+                    label = "Export / Render",
+                    tintOverride = MaterialTheme.colorScheme.secondary,
+                    iconSizeDp = 19,
+                    onClick = onOpenExportDialog,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.Save,
+                    label = "Save Project",
+                    tintOverride = MaterialTheme.colorScheme.tertiary,
+                    iconSizeDp = 19,
+                    onClick = onSave,
+                    onShowTooltip = onShowTooltip
+                )
+
+                VerticalDivider(
+                    modifier = Modifier.height(22.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                )
+
+                // Right-side panel & workspace toggles
+                StudioTooltipIconButton(
                     icon = if (showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
-                    contentDescription = "Toggle Grid",
+                    label = "Toggle Grid",
                     active = showGrid,
-                    onClick = onToggleGrid
+                    iconSizeDp = 19,
+                    onClick = onToggleGrid,
+                    onShowTooltip = onShowTooltip
                 )
-
-                TopBarToggleIcon(
+                StudioTooltipIconButton(
                     icon = Icons.Rounded.Timeline,
-                    contentDescription = "Toggle Timeline",
+                    label = "Toggle Timeline",
                     active = showTimeline,
-                    onClick = onToggleTimeline
+                    iconSizeDp = 19,
+                    onClick = onToggleTimeline,
+                    onShowTooltip = onShowTooltip
                 )
-
-                TopBarToggleIcon(
+                StudioTooltipIconButton(
                     icon = Icons.Rounded.AccountTree,
-                    contentDescription = "Toggle Hierarchy",
+                    label = "Toggle Hierarchy",
                     active = showHierarchy,
-                    onClick = onToggleHierarchy
+                    iconSizeDp = 19,
+                    onClick = onToggleHierarchy,
+                    onShowTooltip = onShowTooltip
                 )
-
-                TopBarToggleIcon(
+                StudioTooltipIconButton(
                     icon = Icons.Rounded.Tune,
-                    contentDescription = "Toggle Properties",
+                    label = "Toggle Properties",
                     active = showInspector,
-                    onClick = onToggleInspector
+                    iconSizeDp = 19,
+                    onClick = onToggleInspector,
+                    onShowTooltip = onShowTooltip
                 )
-
-                IconButton(
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.Settings,
+                    label = "Studio Settings",
+                    iconSizeDp = 19,
                     onClick = onOpenSettings,
-                    colors = IconButtonDefaults.iconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Studio Settings",
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                    onShowTooltip = onShowTooltip
+                )
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
         }
-    }
-}
-
-@Composable
-private fun TopBarToggleIcon(
-    icon: ImageVector,
-    contentDescription: String,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    val containerColor by animateColorAsState(
-        targetValue = if (active) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        label = "topToggleBg"
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (active) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        label = "topToggleFg"
-    )
-
-    IconButton(
-        onClick = onClick,
-        colors = IconButtonDefaults.iconButtonColors(
-            containerColor = containerColor,
-            contentColor = contentColor
-        ),
-        modifier = Modifier.size(34.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(20.dp)
-        )
     }
 }
 
@@ -797,19 +781,21 @@ private data class ShadingPillSpec(
 )
 
 private val SHADING_PILLS = listOf(
-    ShadingPillSpec(ShadingMode.PBR, "PBR", Icons.Rounded.AutoAwesome),
-    ShadingPillSpec(ShadingMode.SOLID, "Solid", Icons.Rounded.ViewInAr),
-    ShadingPillSpec(ShadingMode.MATCAP, "MatCap", Icons.Rounded.Contrast),
-    ShadingPillSpec(ShadingMode.WIREFRAME, "Wire", Icons.Rounded.Grid4x4)
+    ShadingPillSpec(ShadingMode.PBR, "PBR Shaded", Icons.Rounded.AutoAwesome),
+    ShadingPillSpec(ShadingMode.SOLID, "Solid Shaded", Icons.Rounded.ViewInAr),
+    ShadingPillSpec(ShadingMode.MATCAP, "MatCap Clay", Icons.Rounded.Contrast),
+    ShadingPillSpec(ShadingMode.WIREFRAME, "Wireframe", Icons.Rounded.Grid4x4)
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ShadingSegmentedPills(
+private fun ShadingSegmentedIcons(
     selected: ShadingMode,
-    onSelect: (ShadingMode) -> Unit
+    onSelect: (ShadingMode) -> Unit,
+    onShowTooltip: (String) -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(17.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = Modifier.height(34.dp)
@@ -822,43 +808,29 @@ private fun ShadingSegmentedPills(
             SHADING_PILLS.forEach { spec ->
                 val isSelected = selected == spec.mode
                 val bg by animateColorAsState(
-                    targetValue = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        Color.Transparent
-                    },
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                     label = "shadingPillBg"
                 )
                 val fg by animateColorAsState(
-                    targetValue = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                     label = "shadingPillFg"
                 )
-
-                Row(
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(bg)
-                        .clickable { onSelect(spec.mode) }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .combinedClickable(
+                            onClick = { onSelect(spec.mode) },
+                            onLongClick = { onShowTooltip(spec.label) }
+                        )
                 ) {
                     Icon(
                         imageVector = spec.icon,
-                        contentDescription = null,
+                        contentDescription = spec.label,
                         tint = fg,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = spec.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = fg,
-                        maxLines = 1
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -871,7 +843,7 @@ private fun ModeSelectorPill(
     mode: InteractionMode,
     onSelectMode: (InteractionMode) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var showDialog by remember { mutableStateOf(false) }
 
     val (label, icon) = when (mode) {
         InteractionMode.OBJECT -> "Object" to Icons.Rounded.ViewInAr
@@ -882,83 +854,128 @@ private fun ModeSelectorPill(
         InteractionMode.POSE -> "Pose" to Icons.Rounded.AccessibilityNew
     }
 
-    Box {
-        Surface(
-            onClick = { expanded = true },
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.90f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
+    Surface(
+        onClick = { showDialog = true },
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f))
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 9.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Icon(
+                imageVector = Icons.Rounded.ArrowDropDown,
+                contentDescription = "Switch Mode",
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+
+    if (showDialog) {
+        val modes = listOf(
+            Triple(InteractionMode.OBJECT, "Object Mode", "Select, move, rotate, scale, and arrange scene objects"),
+            Triple(InteractionMode.EDIT_FACE, "Edit Mode", "Modify vertices, edges, and faces with extrude, bevel, and subdivide"),
+            Triple(InteractionMode.SCULPT, "Sculpt Mode", "Sculpt meshes organically with Draw, Clay, Grab, Inflate, Pinch, Smooth & Symmetry"),
+            Triple(InteractionMode.POSE, "Pose Mode", "Animate and pose skeletal rigs and bones")
+        )
+        val icons = listOf(
+            Icons.Rounded.ViewInAr,
+            Icons.Rounded.Edit,
+            Icons.Rounded.Brush,
+            Icons.Rounded.AccessibilityNew
+        )
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            icon = {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(14.dp)
+                    tint = MaterialTheme.colorScheme.primary
                 )
+            },
+            title = {
                 Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                    text = "Interaction Mode",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
-                Icon(
-                    imageVector = Icons.Rounded.ArrowDropDown,
-                    contentDescription = "Switch Mode",
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            val modes = listOf(
-                Triple(InteractionMode.OBJECT, "Object", Icons.Rounded.ViewInAr),
-                Triple(InteractionMode.EDIT_FACE, "Edit", Icons.Rounded.Edit),
-                Triple(InteractionMode.SCULPT, "Sculpt", Icons.Rounded.Brush),
-                Triple(InteractionMode.POSE, "Pose", Icons.Rounded.AccessibilityNew)
-            )
-            modes.forEach { (targetMode, title, itemIcon) ->
-                val isSelected = when (targetMode) {
-                    InteractionMode.EDIT_FACE -> mode == InteractionMode.EDIT_VERTEX ||
-                        mode == InteractionMode.EDIT_EDGE ||
-                        mode == InteractionMode.EDIT_FACE
-                    else -> mode == targetMode
-                }
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = itemIcon,
-                            contentDescription = null,
-                            tint = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    modes.forEachIndexed { idx, (targetMode, title, desc) ->
+                        val isSelected = when (targetMode) {
+                            InteractionMode.EDIT_FACE -> mode == InteractionMode.EDIT_VERTEX ||
+                                mode == InteractionMode.EDIT_EDGE ||
+                                mode == InteractionMode.EDIT_FACE
+                            else -> mode == targetMode
+                        }
+                        Surface(
+                            onClick = {
+                                showDialog = false
+                                onSelectMode(targetMode)
                             },
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelectMode(targetMode)
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icons[idx],
+                                    contentDescription = title,
+                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
-                )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text("Close")
+                }
             }
-        }
+        )
     }
 }
 
@@ -968,6 +985,7 @@ private fun FloatingToolRail(
     snapToGrid: Boolean,
     onSelectGizmo: (GizmoTool) -> Unit,
     onToggleSnap: () -> Unit,
+    onShowTooltip: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -985,27 +1003,31 @@ private fun FloatingToolRail(
         ) {
             FloatingRailIconButton(
                 icon = Icons.Rounded.NearMe,
-                contentDescription = "Select",
+                contentDescription = "Select Tool",
                 selected = gizmoTool == GizmoTool.SELECT,
-                onClick = { onSelectGizmo(GizmoTool.SELECT) }
+                onClick = { onSelectGizmo(GizmoTool.SELECT) },
+                onShowTooltip = onShowTooltip
             )
             FloatingRailIconButton(
                 icon = RoModelIcons.GizmoMove,
-                contentDescription = "Move",
+                contentDescription = "Move Tool",
                 selected = gizmoTool == GizmoTool.MOVE,
-                onClick = { onSelectGizmo(GizmoTool.MOVE) }
+                onClick = { onSelectGizmo(GizmoTool.MOVE) },
+                onShowTooltip = onShowTooltip
             )
             FloatingRailIconButton(
                 icon = RoModelIcons.GizmoRotate,
-                contentDescription = "Rotate",
+                contentDescription = "Rotate Tool",
                 selected = gizmoTool == GizmoTool.ROTATE,
-                onClick = { onSelectGizmo(GizmoTool.ROTATE) }
+                onClick = { onSelectGizmo(GizmoTool.ROTATE) },
+                onShowTooltip = onShowTooltip
             )
             FloatingRailIconButton(
                 icon = RoModelIcons.GizmoScale,
-                contentDescription = "Scale",
+                contentDescription = "Scale Tool",
                 selected = gizmoTool == GizmoTool.SCALE,
-                onClick = { onSelectGizmo(GizmoTool.SCALE) }
+                onClick = { onSelectGizmo(GizmoTool.SCALE) },
+                onShowTooltip = onShowTooltip
             )
             HorizontalDivider(
                 modifier = Modifier
@@ -1018,7 +1040,8 @@ private fun FloatingToolRail(
                 contentDescription = "Snap to Grid",
                 selected = snapToGrid,
                 useSecondaryAccent = true,
-                onClick = onToggleSnap
+                onClick = onToggleSnap,
+                onShowTooltip = onShowTooltip
             )
         }
     }
@@ -1032,6 +1055,7 @@ private fun FloatingCameraStrip(
     onResetCamera: () -> Unit,
     onToggleGrid: () -> Unit,
     onOpenPostFx: () -> Unit,
+    onShowTooltip: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -1049,40 +1073,46 @@ private fun FloatingCameraStrip(
         ) {
             FloatingRailIconButton(
                 icon = Icons.Rounded.CenterFocusStrong,
-                contentDescription = "Frame Selected",
+                contentDescription = "Center / Frame Selected",
                 selected = false,
-                onClick = onFrameCamera
+                onClick = onFrameCamera,
+                onShowTooltip = onShowTooltip
             )
             FloatingRailIconButton(
                 icon = Icons.Rounded.RestartAlt,
-                contentDescription = "Reset Camera (1:1)",
+                contentDescription = "Reset Camera",
                 selected = false,
-                onClick = onResetCamera
+                onClick = onResetCamera,
+                onShowTooltip = onShowTooltip
             )
             FloatingRailIconButton(
                 icon = if (showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
-                contentDescription = "Toggle Grid",
+                contentDescription = "Toggle Floor Grid",
                 selected = showGrid,
-                onClick = onToggleGrid
+                onClick = onToggleGrid,
+                onShowTooltip = onShowTooltip
             )
             FloatingRailIconButton(
                 icon = Icons.Rounded.AutoAwesome,
-                contentDescription = "Post-FX",
+                contentDescription = "Post-Processing",
                 selected = postFxActive,
                 useSecondaryAccent = true,
-                onClick = onOpenPostFx
+                onClick = onOpenPostFx,
+                onShowTooltip = onShowTooltip
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FloatingRailIconButton(
     icon: ImageVector,
     contentDescription: String,
     selected: Boolean,
     useSecondaryAccent: Boolean = false,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onShowTooltip: (String) -> Unit
 ) {
     val activeBg = if (useSecondaryAccent) {
         MaterialTheme.colorScheme.tertiaryContainer
@@ -1105,10 +1135,15 @@ private fun FloatingRailIconButton(
     )
 
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = bg,
-        modifier = Modifier.size(34.dp)
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { onShowTooltip(contentDescription) }
+            )
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -1121,12 +1156,14 @@ private fun FloatingRailIconButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ObjectQuickActionBar(
     hasSelection: Boolean,
     onDelete: () -> Unit,
     onAdd: () -> Unit,
-    onDuplicate: () -> Unit
+    onDuplicate: () -> Unit,
+    onShowTooltip: (String) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -1140,55 +1177,33 @@ private fun ObjectQuickActionBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
+            StudioTooltipIconButton(
+                icon = Icons.Rounded.Delete,
+                label = "Delete Selected",
+                enabled = hasSelection,
+                containerOverride = Color.Transparent,
+                tintOverride = MaterialTheme.colorScheme.error,
                 onClick = onDelete,
-                enabled = hasSelection,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Delete,
-                    contentDescription = "Delete Selected",
-                    tint = if (hasSelection) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                    },
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Surface(
+                onShowTooltip = onShowTooltip
+            )
+            StudioTooltipIconButton(
+                icon = Icons.Rounded.Add,
+                label = "Add Object",
+                active = true,
+                iconSizeDp = 19,
                 onClick = onAdd,
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Add Object",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onDuplicate,
+                onShowTooltip = onShowTooltip
+            )
+            StudioTooltipIconButton(
+                icon = Icons.Rounded.ContentCopy,
+                label = "Duplicate Selected",
                 enabled = hasSelection,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = "Duplicate Selected",
-                    tint = if (hasSelection) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                    },
-                    modifier = Modifier.size(17.dp)
-                )
-            }
+                containerOverride = Color.Transparent,
+                tintOverride = MaterialTheme.colorScheme.onSurface,
+                iconSizeDp = 17,
+                onClick = onDuplicate,
+                onShowTooltip = onShowTooltip
+            )
         }
     }
 }
@@ -1266,26 +1281,28 @@ private fun StatusToastPill(message: String) {
 
 private data class EditActionSpec(
     val opId: String,
-    val label: String
+    val label: String,
+    val icon: ImageVector
 )
 
 private val EDIT_MODE_ACTIONS = listOf(
-    EditActionSpec("extrude", "Extrude"),
-    EditActionSpec("inset", "Inset"),
-    EditActionSpec("subdivide", "Subdivide"),
-    EditActionSpec("bevel", "Bevel"),
-    EditActionSpec("mirrorx", "Mirror"),
-    EditActionSpec("smooth", "Smooth")
+    EditActionSpec("extrude", "Extrude", RoModelIcons.Extrude),
+    EditActionSpec("inset", "Inset Faces", RoModelIcons.Inset),
+    EditActionSpec("subdivide", "Subdivide", RoModelIcons.Subdivide),
+    EditActionSpec("bevel", "Bevel", RoModelIcons.Bevel),
+    EditActionSpec("mirrorx", "Mirror X", RoModelIcons.Mirror),
+    EditActionSpec("smooth", "Smooth Mesh", RoModelIcons.SmoothMesh)
 )
 
 @Composable
 private fun EditModeActionBar(
     interactionMode: InteractionMode,
     onSelectSubMode: (InteractionMode) -> Unit,
-    onMeshOp: (String) -> Unit
+    onMeshOp: (String) -> Unit,
+    onShowTooltip: (String) -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
         tonalElevation = 6.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
@@ -1293,39 +1310,26 @@ private fun EditModeActionBar(
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Sub-element selection pills (Vert / Edge / Face)
             val subModes = listOf(
-                InteractionMode.EDIT_VERTEX to "Vert",
-                InteractionMode.EDIT_EDGE to "Edge",
-                InteractionMode.EDIT_FACE to "Face"
+                Triple(InteractionMode.EDIT_VERTEX, "Vertex Select", RoModelIcons.VertexMode),
+                Triple(InteractionMode.EDIT_EDGE, "Edge Select", RoModelIcons.EdgeMode),
+                Triple(InteractionMode.EDIT_FACE, "Face Select", RoModelIcons.FaceMode)
             )
-            subModes.forEach { (subMode, label) ->
-                val active = interactionMode == subMode
-                Surface(
+            subModes.forEach { (subMode, label, icon) ->
+                StudioTooltipIconButton(
+                    icon = icon,
+                    label = label,
+                    active = interactionMode == subMode,
+                    useSecondaryAccent = true,
+                    sizeDp = 32,
+                    iconSizeDp = 17,
                     onClick = { onSelectSubMode(subMode) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (active) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    }
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                    )
-                }
+                    onShowTooltip = onShowTooltip
+                )
             }
 
             VerticalDivider(
@@ -1333,22 +1337,79 @@ private fun EditModeActionBar(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
             )
 
-            // Mesh Operations: Extrude, Inset, Subdivide, Bevel, Mirror, Smooth
             EDIT_MODE_ACTIONS.forEach { action ->
-                Surface(
+                StudioTooltipIconButton(
+                    icon = action.icon,
+                    label = action.label,
+                    active = false,
+                    tintOverride = MaterialTheme.colorScheme.primary,
+                    sizeDp = 32,
+                    iconSizeDp = 17,
                     onClick = { onMeshOp(action.opId) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                ) {
-                    Text(
-                        text = action.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
+                    onShowTooltip = onShowTooltip
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun SculptQuickActionBar(
+    invert: Boolean,
+    symmetryX: Boolean,
+    onSubdivide: () -> Unit,
+    onToggleInvert: () -> Unit,
+    onToggleSymmetryX: () -> Unit,
+    onUndo: () -> Unit,
+    onShowTooltip: (String) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+        tonalElevation = 6.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StudioTooltipIconButton(
+                icon = RoModelIcons.Subdivide,
+                label = "Subdivide Mesh (More Sculpt Detail)",
+                tintOverride = MaterialTheme.colorScheme.primary,
+                sizeDp = 34,
+                iconSizeDp = 18,
+                onClick = onSubdivide,
+                onShowTooltip = onShowTooltip
+            )
+            StudioTooltipIconButton(
+                icon = Icons.Rounded.Exposure,
+                label = if (invert) "Invert Brush: Subtract (-)" else "Invert Brush: Add (+)",
+                active = invert,
+                useSecondaryAccent = true,
+                sizeDp = 34,
+                iconSizeDp = 18,
+                onClick = onToggleInvert,
+                onShowTooltip = onShowTooltip
+            )
+            StudioTooltipIconButton(
+                icon = RoModelIcons.Mirror,
+                label = if (symmetryX) "X Symmetry: ON" else "X Symmetry: OFF",
+                active = symmetryX,
+                sizeDp = 34,
+                iconSizeDp = 18,
+                onClick = onToggleSymmetryX,
+                onShowTooltip = onShowTooltip
+            )
+            StudioTooltipIconButton(
+                icon = Icons.AutoMirrored.Rounded.Undo,
+                label = "Undo Sculpt Stroke",
+                sizeDp = 34,
+                iconSizeDp = 18,
+                onClick = onUndo,
+                onShowTooltip = onShowTooltip
+            )
         }
     }
 }
