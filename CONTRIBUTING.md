@@ -1,4 +1,5 @@
 # Contributing to RoModel
+# FrostLiteRblx And Bludos - Head Devs
 
 Thank you for your interest in improving **RoModel**!  
 Before opening an issue or submitting a Pull Request (PR), read these rules carefully. **Low-effort, off-topic, unverified, or rule-breaking PRs will be closed immediately.**
