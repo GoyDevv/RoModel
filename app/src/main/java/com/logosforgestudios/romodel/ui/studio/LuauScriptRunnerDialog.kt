@@ -27,30 +27,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.logosforgestudios.romodel.engine.script.LuauScriptRunner
+import com.logosforgestudios.romodel.engine.mesh.ScriptGunGenerator
 
-private const val DEFAULT_LUAU_SAMPLE = """-- Spawn sculpted firearm test geometry in RoModel
-makePart("Receiver", "Block", Vector3.new(0.14, 0.19, 0.72), CFrame.new(0, 2.0, 0), Color3.fromRGB(42, 44, 48))
-makePart("Barrel", "Cylinder", Vector3.new(0.45, 0.05, 0.05), CFrame.new(0, 2.02, -0.58), Color3.fromRGB(30, 32, 36))
-makePart("OpticLens", "Ball", Vector3.new(0.12, 0.12, 0.04), CFrame.new(0, 2.16, -0.05), Color3.fromRGB(80, 170, 240))
-print("Loaded sample firearm parts")"""
+private const val DEFAULT_GUN_SCRIPT = """-- Type ALL15 to generate all 15 realistic ACS guns, or define custom GunSpec blocks:
+GunSpec("MK18_MOD1_SOPMOD", suppressed = true, opticType = "Holo", magSize = 30)
+GunSpec("AI_AXMC_338_LAPUA", suppressed = true, opticType = "Scope", magSize = 5)"""
 
 @Composable
 fun LuauScriptRunnerDialog(
     initialCode: String = "",
-    lastResult: LuauScriptRunner.ExecutionResult? = null,
-    onRunScript: (String) -> Unit,
+    onGenerated: (List<ScriptGunGenerator.GenerationResult>) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var code by remember(initialCode) {
-        mutableStateOf(if (initialCode.isBlank()) DEFAULT_LUAU_SAMPLE else initialCode)
+        mutableStateOf(if (initialCode.isBlank()) DEFAULT_GUN_SCRIPT else initialCode)
     }
+    var lastResults by remember { mutableStateOf<List<ScriptGunGenerator.GenerationResult>>(emptyList()) }
+    var lastError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Luau / Scene Script Runner",
+                text = "Gun & Mesh Script Runner",
                 style = MaterialTheme.typography.titleMedium
             )
         },
@@ -62,7 +61,7 @@ fun LuauScriptRunnerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Paste or edit Luau / part-builder code to spawn geometry into the active scene:",
+                    text = "Paste GunSpec(...) code or type ALL15 to generate beveled, lathed 3D firearm meshes:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -77,7 +76,7 @@ fun LuauScriptRunnerDialog(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp
                     ),
-                    placeholder = { Text("Paste Luau code here...") }
+                    placeholder = { Text("Type ALL15 or paste GunSpec(...) code...") }
                 )
 
                 Row(
@@ -85,20 +84,30 @@ fun LuauScriptRunnerDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     OutlinedButton(
-                        onClick = { code = DEFAULT_LUAU_SAMPLE },
+                        onClick = { code = "ALL15" },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("All 15")
+                    }
+                    OutlinedButton(
+                        onClick = { code = DEFAULT_GUN_SCRIPT },
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Sample")
                     }
                     OutlinedButton(
-                        onClick = { code = "" },
+                        onClick = {
+                            code = ""
+                            lastResults = emptyList()
+                            lastError = null
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Clear")
                     }
                 }
 
-                if (lastResult != null) {
+                if (lastError != null || lastResults.isNotEmpty()) {
                     Surface(
                         tonalElevation = 2.dp,
                         shape = MaterialTheme.shapes.small,
@@ -108,27 +117,38 @@ fun LuauScriptRunnerDialog(
                             modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = if (lastResult.success) {
-                                    "Success: spawned ${lastResult.spawnedParts} part(s)"
-                                } else {
-                                    "Error: ${lastResult.error ?: "Execution failed"}"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (lastResult.success) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.error
-                                }
-                            )
-                            lastResult.logs.forEach { logLine ->
+                            if (lastError != null) {
                                 Text(
-                                    text = "> $logLine",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp
-                                    )
+                                    text = "Error: $lastError",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error
                                 )
+                            } else {
+                                val totalParts = lastResults.sumOf { it.partCount }
+                                val totalTris = lastResults.sumOf { it.triangleCount }
+                                Text(
+                                    text = "Generated ${lastResults.size} gun(s) ($totalParts meshes, $totalTris tris)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                lastResults.take(6).forEach { res ->
+                                    Text(
+                                        text = "> ${res.gunName}: ${res.partCount} parts, ${res.triangleCount} tris",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        )
+                                    )
+                                }
+                                if (lastResults.size > 6) {
+                                    Text(
+                                        text = "> ...and ${lastResults.size - 6} more",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
@@ -138,8 +158,26 @@ fun LuauScriptRunnerDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onRunScript(code) }) {
-                Text("Run in Scene")
+            Button(
+                onClick = {
+                    if (code.isBlank()) {
+                        lastError = "Script is empty."
+                        lastResults = emptyList()
+                    } else {
+                        try {
+                            val specs = ScriptGunGenerator.parseScript(code)
+                            val generated = specs.map { ScriptGunGenerator.generateGun(it) }
+                            lastResults = generated
+                            lastError = null
+                            onGenerated(generated)
+                        } catch (t: Throwable) {
+                            lastError = t.message ?: "Failed to generate meshes."
+                            lastResults = emptyList()
+                        }
+                    }
+                }
+            ) {
+                Text("Generate")
             }
         },
         dismissButton = {
