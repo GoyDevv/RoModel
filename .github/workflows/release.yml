@@ -20,7 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      KEYSTORE_FILE: ${{ runner.temp }}/rublend-release.keystore
 
     steps:
       - name: Checkout target tag
@@ -57,6 +56,7 @@ jobs:
           RUBLEND_KEY_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
           RUBLEND_KEY_PASSWORD: ${{ secrets.RUBLEND_KEY_PASSWORD }}
         run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/rublend-release.keystore"
           if [ -n "$RUBLEND_KEYSTORE_BASE64" ]; then
             printf '%s' "$RUBLEND_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
             echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -96,7 +96,7 @@ jobs:
 
       - name: Remove temporary keystore
         if: always()
-        run: rm -f "$KEYSTORE_FILE"
+        run: rm -f "$RUNNER_TEMP/rublend-release.keystore"
 
       - name: Upload APKs to GitHub Release
         env:
