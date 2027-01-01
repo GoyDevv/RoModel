@@ -23,10 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.DropdownMenu
@@ -122,6 +125,8 @@ fun TimelinePanel(
     }
 
     var fpsMenuExpanded by remember { mutableStateOf(false) }
+    val handlePath = remember { Path() }
+    val diamondPath = remember { Path() }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -155,6 +160,19 @@ fun TimelinePanel(
                     )
                 }
 
+                // Step Back 1 Frame
+                IconButton(
+                    onClick = { viewModel.stepFrame(-1) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "Previous Frame",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 // Play / Pause
                 FilledIconButton(
                     onClick = { viewModel.togglePlay() },
@@ -175,6 +193,19 @@ fun TimelinePanel(
                     Icon(
                         imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                // Step Forward 1 Frame
+                IconButton(
+                    onClick = { viewModel.stepFrame(1) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Next Frame",
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -333,6 +364,26 @@ fun TimelinePanel(
                     modifier = Modifier.height(28.dp)
                 )
 
+                // Loop toggle chip
+                FilterChip(
+                    selected = activeClip?.loop ?: true,
+                    onClick = { viewModel.toggleClipLoop() },
+                    label = {
+                        Text(
+                            text = "Loop",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Repeat,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    },
+                    modifier = Modifier.height(28.dp)
+                )
+
                 // Active clip name badge
                 if (activeClip != null) {
                     Surface(
@@ -340,7 +391,7 @@ fun TimelinePanel(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest
                     ) {
                         Text(
-                            text = activeClip.name,
+                            text = "${activeClip.name} · ${String.format("%.1fs", activeClip.durationSec)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -447,6 +498,7 @@ fun TimelinePanel(
                         val isOnPlayhead = marker.frame == currentFrameInt
 
                         drawKeyframeDiamond(
+                            diamond = diamondPath,
                             center = Offset(x, y),
                             radius = if (isOnPlayhead) diamondRadius * 1.18f else diamondRadius,
                             fillColor = fillColor,
@@ -466,12 +518,11 @@ fun TimelinePanel(
 
                     val triHalf = 5.dp.toPx()
                     val triHeight = 8.dp.toPx()
-                    val handlePath = Path().apply {
-                        moveTo(playheadX - triHalf, 0f)
-                        lineTo(playheadX + triHalf, 0f)
-                        lineTo(playheadX, triHeight)
-                        close()
-                    }
+                    handlePath.reset()
+                    handlePath.moveTo(playheadX - triHalf, 0f)
+                    handlePath.lineTo(playheadX + triHalf, 0f)
+                    handlePath.lineTo(playheadX, triHeight)
+                    handlePath.close()
                     drawPath(path = handlePath, color = playheadColor)
                 }
             }
@@ -497,19 +548,19 @@ fun TimelinePanel(
 }
 
 private fun DrawScope.drawKeyframeDiamond(
+    diamond: Path,
     center: Offset,
     radius: Float,
     fillColor: Color,
     strokeColor: Color,
     strokeWidthPx: Float
 ) {
-    val diamond = Path().apply {
-        moveTo(center.x, center.y - radius)
-        lineTo(center.x + radius, center.y)
-        lineTo(center.x, center.y + radius)
-        lineTo(center.x - radius, center.y)
-        close()
-    }
+    diamond.reset()
+    diamond.moveTo(center.x, center.y - radius)
+    diamond.lineTo(center.x + radius, center.y)
+    diamond.lineTo(center.x, center.y + radius)
+    diamond.lineTo(center.x - radius, center.y)
+    diamond.close()
     drawPath(path = diamond, color = fillColor)
     drawPath(
         path = diamond,

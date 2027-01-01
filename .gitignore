@@ -11,3 +11,4 @@
 *.keystore
 *.jks
 *.pem
+.kotlin/

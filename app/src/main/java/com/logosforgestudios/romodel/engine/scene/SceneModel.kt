@@ -283,39 +283,96 @@ data class PostProcessSettings(
 
     override fun hashCode(): Int {
         var r = enabled.hashCode()
+        r = 31 * r + ambientIntensity.hashCode()
+        r = 31 * r + environmentPreset.hashCode()
+        r = 31 * r + showSkybox.hashCode()
         r = 31 * r + toneMapping.hashCode()
+        r = 31 * r + colorGradingQuality.hashCode()
         r = 31 * r + exposure.hashCode()
         r = 31 * r + contrast.hashCode()
         r = 31 * r + saturation.hashCode()
         r = 31 * r + vibrance.hashCode()
         r = 31 * r + temperature.hashCode()
         r = 31 * r + tint.hashCode()
+        r = 31 * r + nightAdaptation.hashCode()
+        r = 31 * r + luminanceScaling.hashCode()
+        r = 31 * r + gamutMapping.hashCode()
         r = 31 * r + bloomEnabled.hashCode()
         r = 31 * r + bloomStrength.hashCode()
+        r = 31 * r + bloomThreshold.hashCode()
+        r = 31 * r + bloomHighlight.hashCode()
+        r = 31 * r + bloomLevels
+        r = 31 * r + bloomResolution
+        r = 31 * r + bloomQuality.hashCode()
+        r = 31 * r + bloomBlendMode.hashCode()
         r = 31 * r + bloomLensFlare.hashCode()
+        r = 31 * r + bloomStarburst.hashCode()
+        r = 31 * r + bloomChromaticAberration.hashCode()
+        r = 31 * r + bloomGhostCount
+        r = 31 * r + bloomHaloRadius.hashCode()
+        r = 31 * r + bloomHaloThickness.hashCode()
         r = 31 * r + ssaoEnabled.hashCode()
         r = 31 * r + aoType.hashCode()
         r = 31 * r + ssaoQuality.hashCode()
-        r = 31 * r + ssaoBias.hashCode()
+        r = 31 * r + ssaoLowPassFilter.hashCode()
+        r = 31 * r + ssaoUpsampling.hashCode()
+        r = 31 * r + ssaoRadius.hashCode()
         r = 31 * r + ssaoIntensity.hashCode()
+        r = 31 * r + ssaoPower.hashCode()
+        r = 31 * r + ssaoBias.hashCode()
+        r = 31 * r + ssaoBilateralThreshold.hashCode()
+        r = 31 * r + ssaoMinHorizonAngleRad.hashCode()
+        r = 31 * r + ssaoResolution.hashCode()
+        r = 31 * r + ssaoBentNormals.hashCode()
+        r = 31 * r + ssctEnabled.hashCode()
+        r = 31 * r + ssctIntensity.hashCode()
         r = 31 * r + dofEnabled.hashCode()
+        r = 31 * r + dofCocScale.hashCode()
+        r = 31 * r + dofMaxApertureDiameter.hashCode()
+        r = 31 * r + dofNativeResolution.hashCode()
         r = 31 * r + ssrEnabled.hashCode()
+        r = 31 * r + ssrThickness.hashCode()
+        r = 31 * r + ssrBias.hashCode()
+        r = 31 * r + ssrMaxDistance.hashCode()
+        r = 31 * r + ssrStride.hashCode()
+        r = 31 * r + screenSpaceRefraction.hashCode()
         r = 31 * r + shadowingEnabled.hashCode()
         r = 31 * r + shadowType.hashCode()
+        r = 31 * r + softShadowPenumbraScale.hashCode()
+        r = 31 * r + softShadowPenumbraRatioScale.hashCode()
+        r = 31 * r + vsmLightBleedReduction.hashCode()
+        r = 31 * r + vsmAnisotropy
+        r = 31 * r + vsmMipmapping.hashCode()
+        r = 31 * r + vsmHighPrecision.hashCode()
         r = 31 * r + vignetteEnabled.hashCode()
         r = 31 * r + vignetteStrength.hashCode()
+        r = 31 * r + vignetteMidPoint.hashCode()
+        r = 31 * r + vignetteRoundness.hashCode()
+        r = 31 * r + vignetteFeather.hashCode()
         r = 31 * r + fogEnabled.hashCode()
+        r = 31 * r + fogDensity.hashCode()
+        r = 31 * r + fogDistance.hashCode()
+        r = 31 * r + fogCutOffDistance.hashCode()
+        r = 31 * r + fogHeight.hashCode()
+        r = 31 * r + fogHeightFalloff.hashCode()
+        r = 31 * r + fogMaxOpacity.hashCode()
+        r = 31 * r + fogColorFromIbl.hashCode()
+        r = 31 * r + fogInScatteringStart.hashCode()
+        r = 31 * r + fogInScatteringSize.hashCode()
         r = 31 * r + fogColor.contentHashCode()
         r = 31 * r + fxaaEnabled.hashCode()
         r = 31 * r + msaaEnabled.hashCode()
         r = 31 * r + msaaSampleCount
+        r = 31 * r + msaaCustomResolve.hashCode()
         r = 31 * r + taaEnabled.hashCode()
+        r = 31 * r + taaFeedback.hashCode()
+        r = 31 * r + taaSharpness.hashCode()
+        r = 31 * r + taaPreventFlickering.hashCode()
+        r = 31 * r + taaHistoryReprojection.hashCode()
         r = 31 * r + ditheringEnabled.hashCode()
         r = 31 * r + guardBandEnabled.hashCode()
         r = 31 * r + frustumCullingEnabled.hashCode()
         r = 31 * r + hdrQuality.hashCode()
-        r = 31 * r + showSkybox.hashCode()
-        r = 31 * r + environmentPreset.hashCode()
         return r
     }
 }
@@ -344,21 +401,30 @@ enum class GizmoTool {
     SCALE
 }
 
-enum class SculptBrush {
-    DRAW,
-    CLAY,
-    GRAB,
-    INFLATE,
-    PINCH,
-    SMOOTH,
-    CREASE,
-    FLATTEN
+enum class SculptBrush(val nativeId: Int, val label: String) {
+    DRAW(NativeMeshEngine.BRUSH_DRAW, "Draw"),
+    CLAY(NativeMeshEngine.BRUSH_CLAY, "Clay"),
+    CLAY_STRIPS(NativeMeshEngine.BRUSH_CLAY_STRIPS, "Clay Strips"),
+    GRAB(NativeMeshEngine.BRUSH_GRAB, "Grab"),
+    INFLATE(NativeMeshEngine.BRUSH_INFLATE, "Inflate"),
+    PINCH(NativeMeshEngine.BRUSH_PINCH, "Pinch"),
+    SMOOTH(NativeMeshEngine.BRUSH_SMOOTH, "Smooth"),
+    CREASE(NativeMeshEngine.BRUSH_CREASE, "Crease"),
+    FLATTEN(NativeMeshEngine.BRUSH_FLATTEN, "Flatten"),
+    SCRAPE(NativeMeshEngine.BRUSH_SCRAPE, "Scrape"),
+    LAYER(NativeMeshEngine.BRUSH_LAYER, "Layer"),
+    TWIST(NativeMeshEngine.BRUSH_TWIST, "Twist"),
+    SNAKE_HOOK(NativeMeshEngine.BRUSH_SNAKE_HOOK, "Snake Hook"),
+    MASK(NativeMeshEngine.BRUSH_MASK, "Mask")
 }
 
-enum class SculptFalloff {
-    SMOOTH,
-    SHARP,
-    CONSTANT
+enum class SculptFalloff(val nativeId: Int, val label: String) {
+    SMOOTH(NativeMeshEngine.FALLOFF_SMOOTH, "Smooth"),
+    SHARP(NativeMeshEngine.FALLOFF_SHARP, "Sharp"),
+    CONSTANT(NativeMeshEngine.FALLOFF_CONSTANT, "Constant"),
+    LINEAR(NativeMeshEngine.FALLOFF_LINEAR, "Linear"),
+    ROOT(NativeMeshEngine.FALLOFF_ROOT, "Root"),
+    SPHERE(NativeMeshEngine.FALLOFF_SPHERE, "Sphere")
 }
 
 enum class MaterialAlphaMode {
@@ -503,7 +569,9 @@ data class MeshData(
     val uvs: FloatArray,
     val indices: IntArray,
     val vertexColors: FloatArray? = null,
-    val weights: Map<Int, List<VertexWeight>> = emptyMap()
+    val weights: Map<Int, List<VertexWeight>> = emptyMap(),
+    val sculptMask: FloatArray? = null,
+    val revision: Int = 0
 ) {
     val vertexCount: Int
         get() = vertices.size / 3
@@ -511,17 +579,19 @@ data class MeshData(
     val triangleCount: Int
         get() = indices.size / 3
 
+    val cachedAABB: AABB by lazy(LazyThreadSafetyMode.PUBLICATION) { computeAABB() }
+
     fun recomputeNormals(): MeshData {
         if (vertices.isEmpty()) return deepCopy()
         try {
             val nativeNormals: Any? = NativeMeshEngine.recomputeNormals(vertices, indices)
             if (nativeNormals is FloatArray && nativeNormals.size == vertices.size) {
-                return copy(normals = nativeNormals)
+                return copy(normals = nativeNormals, revision = revision + 1)
             }
         } catch (_: Throwable) {
             // Fall through to pure-Kotlin area-weighted normal calculation
         }
-        return copy(normals = computeSmoothNormalsKotlin(vertices, indices))
+        return copy(normals = computeSmoothNormalsKotlin(vertices, indices), revision = revision + 1)
     }
 
     fun computeAABB(): AABB {
@@ -555,7 +625,9 @@ data class MeshData(
         uvs = uvs.copyOf(),
         indices = indices.copyOf(),
         vertexColors = vertexColors?.copyOf(),
-        weights = weights.mapValues { (_, list) -> list.map { it.copy() } }
+        weights = weights.mapValues { (_, list) -> list.map { it.copy() } },
+        sculptMask = sculptMask?.copyOf(),
+        revision = revision
     )
 
     override fun equals(other: Any?): Boolean {
@@ -567,6 +639,8 @@ data class MeshData(
             indices.contentEquals(other.indices) &&
             ((vertexColors == null && other.vertexColors == null) ||
                 (vertexColors != null && other.vertexColors != null && vertexColors.contentEquals(other.vertexColors))) &&
+            ((sculptMask == null && other.sculptMask == null) ||
+                (sculptMask != null && other.sculptMask != null && sculptMask.contentEquals(other.sculptMask))) &&
             weights == other.weights
     }
 
@@ -576,6 +650,7 @@ data class MeshData(
         result = 31 * result + uvs.contentHashCode()
         result = 31 * result + indices.contentHashCode()
         result = 31 * result + (vertexColors?.contentHashCode() ?: 0)
+        result = 31 * result + (sculptMask?.contentHashCode() ?: 0)
         result = 31 * result + weights.hashCode()
         return result
     }
@@ -768,21 +843,36 @@ data class StudioScene(
     val backgroundColor: FloatArray = floatArrayOf(0.11f, 0.12f, 0.15f),
     val postProcess: PostProcessSettings = PostProcessSettings()
 ) {
-    fun findNode(id: String): SceneNode? = nodes.firstOrNull { it.id == id }
+    private val nodeIndex: Map<String, SceneNode> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (nodes.isEmpty()) emptyMap()
+        else HashMap<String, SceneNode>(nodes.size * 2).apply {
+            for (n in nodes) put(n.id, n)
+        }
+    }
 
-    fun getChildren(parentId: String?): List<SceneNode> = nodes.filter { it.parentId == parentId }
+    private val childrenByParent: Map<String?, List<SceneNode>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (nodes.isEmpty()) emptyMap()
+        else nodes.groupBy { it.parentId }
+    }
+
+    fun findNode(id: String): SceneNode? = nodeIndex[id]
+
+    fun getChildren(parentId: String?): List<SceneNode> = childrenByParent[parentId].orEmpty()
 
     fun getWorldMatrix(nodeId: String): Mat4 {
-        val chain = ArrayList<SceneNode>()
-        val visited = HashSet<String>()
-        var current = findNode(nodeId)
-        while (current != null && visited.add(current.id)) {
+        val first = nodeIndex[nodeId] ?: return Mat4.identity()
+        val pid0 = first.parentId
+        if (pid0 == null) return first.transform.toMatrix()
+
+        val chain = ArrayList<SceneNode>(8)
+        var current: SceneNode? = first
+        var depth = 0
+        while (current != null && depth < 128) {
             chain.add(current)
-            val pid = current.parentId
-            current = if (pid != null) findNode(pid) else null
-        }
-        if (chain.isEmpty()) {
-            return Mat4.identity()
+            val pid = current.parentId ?: break
+            if (depth > 0 && chain.any { it.id == pid }) break
+            current = nodeIndex[pid]
+            depth++
         }
         var world = chain.last().transform.toMatrix()
         for (i in chain.size - 2 downTo 0) {

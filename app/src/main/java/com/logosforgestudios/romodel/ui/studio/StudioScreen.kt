@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -59,6 +60,9 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GridOff
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.LayersClear
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.OpenWith
@@ -81,6 +85,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -122,6 +127,22 @@ fun StudioScreen(
 
     LaunchedEffect(settings) {
         viewModel.applySettings(settings)
+    }
+
+    // Keep renderer fields synced with live sculpt session, brush parameters, and playback state
+    SideEffect {
+        renderer.activeSculptSessionHandle = viewModel.sculptSessionHandle
+        renderer.activeSculptNodeId = viewModel.sculptSessionNodeId
+        renderer.sculptBrush = state.sculptBrush
+        renderer.sculptRadius = state.sculptRadius
+        renderer.sculptStrength = state.sculptStrength
+        renderer.sculptInvert = state.sculptInvert
+        renderer.sculptSymX = state.sculptSymmetryX
+        renderer.sculptSymY = state.sculptSymmetryY
+        renderer.sculptSymZ = state.sculptSymmetryZ
+        renderer.sculptRadialSymmetry = state.sculptRadialSymmetry
+        renderer.sculptLockOrbit = state.sculptLockOrbit
+        renderer.isAnimating = state.isPlaying
     }
 
     // Auto-dismiss status toast after a short delay
@@ -309,6 +330,7 @@ fun StudioScreen(
                         onGizmoDrag = { axis, delta, _ -> viewModel.applyGizmoDelta(axis, delta) },
                         onGizmoDragEnd = { viewModel.commitGizmoDrag() },
                         onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
+                        onSculptDab = { id, pos, norm, isBegin -> viewModel.applySculptDab(id, pos, norm, isBegin) },
                         onSculptStrokeEnd = { viewModel.commitSculptStroke() }
                     )
 
@@ -397,9 +419,19 @@ fun StudioScreen(
                             SculptQuickActionBar(
                                 invert = state.sculptInvert,
                                 symmetryX = state.sculptSymmetryX,
+                                isMatCap = state.shadingMode == ShadingMode.MATCAP,
+                                lockOrbit = state.sculptLockOrbit,
+                                hasMask = state.sculptHasMask,
                                 onSubdivide = { viewModel.subdivideSelectedForSculpt() },
                                 onToggleInvert = { viewModel.setSculptInvert(!state.sculptInvert) },
                                 onToggleSymmetryX = { viewModel.setSculptSymmetry(x = !state.sculptSymmetryX) },
+                                onToggleMatCap = {
+                                    viewModel.setShadingMode(
+                                        if (state.shadingMode == ShadingMode.MATCAP) ShadingMode.PBR else ShadingMode.MATCAP
+                                    )
+                                },
+                                onToggleLockOrbit = { viewModel.setSculptLockOrbit(!state.sculptLockOrbit) },
+                                onClearMask = { viewModel.clearSculptMask() },
                                 onUndo = { viewModel.undo() },
                                 onShowTooltip = { viewModel.showTooltip(it) }
                             )
@@ -1357,9 +1389,15 @@ private fun EditModeActionBar(
 private fun SculptQuickActionBar(
     invert: Boolean,
     symmetryX: Boolean,
+    isMatCap: Boolean,
+    lockOrbit: Boolean,
+    hasMask: Boolean,
     onSubdivide: () -> Unit,
     onToggleInvert: () -> Unit,
     onToggleSymmetryX: () -> Unit,
+    onToggleMatCap: () -> Unit,
+    onToggleLockOrbit: () -> Unit,
+    onClearMask: () -> Unit,
     onUndo: () -> Unit,
     onShowTooltip: (String) -> Unit
 ) {
@@ -1402,6 +1440,36 @@ private fun SculptQuickActionBar(
                 onClick = onToggleSymmetryX,
                 onShowTooltip = onShowTooltip
             )
+            StudioTooltipIconButton(
+                icon = Icons.Rounded.Brightness6,
+                label = if (isMatCap) "Clay MatCap: ON" else "Clay MatCap: OFF",
+                active = isMatCap,
+                sizeDp = 34,
+                iconSizeDp = 18,
+                onClick = onToggleMatCap,
+                onShowTooltip = onShowTooltip
+            )
+            StudioTooltipIconButton(
+                icon = if (lockOrbit) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                label = if (lockOrbit) "Orbit Locked (1-finger sculpt)" else "Orbit Unlocked",
+                active = lockOrbit,
+                useSecondaryAccent = true,
+                sizeDp = 34,
+                iconSizeDp = 18,
+                onClick = onToggleLockOrbit,
+                onShowTooltip = onShowTooltip
+            )
+            if (hasMask) {
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.LayersClear,
+                    label = "Clear Sculpt Mask",
+                    tintOverride = MaterialTheme.colorScheme.tertiary,
+                    sizeDp = 34,
+                    iconSizeDp = 18,
+                    onClick = onClearMask,
+                    onShowTooltip = onShowTooltip
+                )
+            }
             StudioTooltipIconButton(
                 icon = Icons.AutoMirrored.Rounded.Undo,
                 label = "Undo Sculpt Stroke",

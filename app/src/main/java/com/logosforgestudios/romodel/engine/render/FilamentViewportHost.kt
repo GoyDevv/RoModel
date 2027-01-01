@@ -2,9 +2,13 @@ package com.logosforgestudios.romodel.engine.render
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.compose.foundation.Canvas
@@ -33,19 +37,24 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.android.filament.Box as FilamentBox
 import com.google.android.filament.Camera
 import com.google.android.filament.ColorGrading
+import com.google.android.filament.Colors
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Filament
+import com.google.android.filament.IndexBuffer
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
+import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
 import com.google.android.filament.Texture
 import com.google.android.filament.ToneMapper
+import com.google.android.filament.VertexBuffer
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
@@ -67,16 +76,19 @@ import com.logosforgestudios.romodel.engine.scene.FilamentShadowType
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.LightKind
+import com.logosforgestudios.romodel.engine.scene.MaterialData
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.NodeType
 import com.logosforgestudios.romodel.engine.scene.PostProcessSettings
 import com.logosforgestudios.romodel.engine.scene.RenderEngine
 import com.logosforgestudios.romodel.engine.scene.SceneNode
+import com.logosforgestudios.romodel.engine.scene.SculptBrush
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -151,14 +163,20 @@ fun FilamentViewportHost(
     val selectedNode = remember(scene, selectedNodeId) {
         selectedNodeId?.let { scene.findNode(it) }
     }
-    val selectedOutlineCache = remember(selectedNodeId, selectedNode?.mesh) {
-        selectedNode?.mesh?.let { buildSelectedOutlineCache(it) }
+    val outlineCacheKeyMesh = selectedNode?.mesh?.takeUnless { renderer.sculptIsStrokeActive }
+    val selectedOutlineCache = remember(selectedNodeId, outlineCacheKeyMesh) {
+        outlineCacheKeyMesh?.let { buildSelectedOutlineCache(it) }
     }
     val currentSelectedOutlineCache by rememberUpdatedState(selectedOutlineCache)
 
     var overlayFrameTick by remember { mutableLongStateOf(0L) }
     var initFailed by remember { mutableStateOf(false) }
     val arrowheadPath = remember { Path() }
+    val outlinePath = remember { Path() }
+    val edgePath = remember { Path() }
+    val gizmoPath = remember { Path() }
+    val cursorPath = remember { Path() }
+    val edgeScratch = remember { WireframeScratch() }
 
     val session = remember(context, settings.renderEngine) {
         FilamentBootstrap.ensureInitialized()
@@ -188,6 +206,7 @@ fun FilamentViewportHost(
         val choreographer = Choreographer.getInstance()
         val displayHelper = DisplayHelper(context)
         val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
+        val mainHandler = Handler(Looper.getMainLooper())
 
         var rawSurfaceWidth = max(surfaceView.width, 1)
         var rawSurfaceHeight = max(surfaceView.height, 1)
@@ -198,6 +217,39 @@ fun FilamentViewportHost(
         var lastFpsTimestampNs = System.nanoTime()
         var lastRenderedFrameNs = 0L
         var isRunning = true
+        var dirtyFramesRemaining = 6
+
+        renderer.filamentCaptureHandler = { onComplete ->
+            mainHandler.post {
+                val w = surfaceView.width
+                val h = surfaceView.height
+                if (w <= 0 || h <= 0) {
+                    val empty = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                    onComplete(empty)
+                    return@post
+                }
+                dirtyFramesRemaining = max(dirtyFramesRemaining, 3)
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                runCatching {
+                    PixelCopy.request(
+                        surfaceView,
+                        bitmap,
+                        { copyResult ->
+                            if (copyResult == PixelCopy.SUCCESS) {
+                                onComplete(bitmap)
+                            } else {
+                                Log.w(FILAMENT_TAG, "PixelCopy returned status $copyResult")
+                                onComplete(bitmap)
+                            }
+                        },
+                        mainHandler
+                    )
+                }.onFailure { err ->
+                    Log.e(FILAMENT_TAG, "PixelCopy capture failed", err)
+                    onComplete(bitmap)
+                }
+            }
+        }
 
         var lastCamHash = 0
         var hasLastCamSnapshot = false
@@ -218,14 +270,16 @@ fun FilamentViewportHost(
         var lastTransSig = 0
         var lastOutlineColorHex = 0L
         var lastOutlineThickness = Float.NaN
+        var lastSculptOverlaySig = 0
+        var lastInteractionOrd = -1
 
-        fun applyRenderScaleIfNeeded() {
+        fun applyRenderScaleIfNeeded(): Boolean {
             val rawW = surfaceView.width
             val rawH = surfaceView.height
-            if (rawW <= 0 || rawH <= 0) return
+            if (rawW <= 0 || rawH <= 0) return false
             val scale = currentSettings.renderScale.coerceIn(0.5f, 1.0f)
             if (rawW == rawSurfaceWidth && rawH == rawSurfaceHeight && scale == appliedRenderScale) {
-                return
+                return false
             }
             rawSurfaceWidth = rawW
             rawSurfaceHeight = rawH
@@ -234,13 +288,16 @@ fun FilamentViewportHost(
             val desiredW = max(1, (rawSurfaceWidth * scale).toInt())
             val desiredH = max(1, (rawSurfaceHeight * scale).toInt())
             uiHelper.setDesiredSize(desiredW, desiredH)
+            return true
         }
 
         val layoutListener = android.view.View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
             val w = right - left
             val h = bottom - top
             if (w > 0 && h > 0) {
-                applyRenderScaleIfNeeded()
+                if (applyRenderScaleIfNeeded()) {
+                    dirtyFramesRemaining = 6
+                }
             }
         }
         surfaceView.addOnLayoutChangeListener(layoutListener)
@@ -251,6 +308,7 @@ fun FilamentViewportHost(
                     session.swapChain?.let { old -> session.engine.destroySwapChain(old) }
                     session.swapChain = session.engine.createSwapChain(surface)
                     displayHelper.attach(session.filamentRenderer, surfaceView.display)
+                    dirtyFramesRemaining = 6
                 }.onFailure { err ->
                     Log.e(FILAMENT_TAG, "Failed creating Filament SwapChain", err)
                     initFailed = true
@@ -280,6 +338,7 @@ fun FilamentViewportHost(
                     renderer.updateViewportSize(surfaceWidth, surfaceHeight)
                 }
                 applyRenderScaleIfNeeded()
+                dirtyFramesRemaining = 6
                 overlayFrameTick++
             }
         }
@@ -299,10 +358,11 @@ fun FilamentViewportHost(
                         return
                     }
                 }
-                lastRenderedFrameNs = frameTimeNanos
 
                 // Apply explicit user renderScale whenever settings.renderScale or surface layout changes
-                applyRenderScaleIfNeeded()
+                if (applyRenderScaleIfNeeded()) {
+                    dirtyFramesRemaining = 6
+                }
 
                 val activeScene = currentScene
                 val activeShadingMode = currentShadingMode
@@ -326,6 +386,7 @@ fun FilamentViewportHost(
                 if (!hasLastCamSnapshot || camHash != lastCamHash) {
                     hasLastCamSnapshot = true
                     lastCamHash = camHash
+                    dirtyFramesRemaining = 5
                     val aspect = surfaceWidth.toDouble() / max(surfaceHeight, 1).toDouble()
                     session.filamentCamera.lookAt(
                         eye.x.toDouble(), eye.y.toDouble(), eye.z.toDouble(),
@@ -341,40 +402,76 @@ fun FilamentViewportHost(
                     )
                 }
 
-                // Incrementally sync structure/transforms, lights/IBL, and post-processing
-                session.syncSceneIfNeeded(activeScene, currentShowGrid)
-                session.syncLightsAndEnvironmentIfNeeded(activeScene, activeShadingMode, activeSettings.shadowMapSize)
-                session.syncPostProcessIfNeeded(activeScene.postProcess, activeShadingMode, activeSettings)
-
-                // Render Filament frame
-                val sc = session.swapChain
-                if (uiHelper.isReadyToRender && sc != null) {
-                    if (session.filamentRenderer.beginFrame(sc, frameTimeNanos)) {
-                        session.filamentRenderer.render(session.view)
-                        session.filamentRenderer.endFrame()
-
-                        frameCount++
-                        val elapsedNs = frameTimeNanos - lastFpsTimestampNs
-                        if (elapsedNs >= FILAMENT_FPS_INTERVAL_NS) {
-                            val fps = ((frameCount * 1_000_000_000L) / elapsedNs)
-                                .toInt()
-                                .coerceAtLeast(1)
-                            currentOnFpsUpdate(fps)
-                            frameCount = 0
-                            lastFpsTimestampNs = frameTimeNanos
-                        }
-                    }
+                // Incrementally sync structure/live-buffers/transforms, lights/IBL, and post-processing
+                val sceneMutated = session.syncSceneIfNeeded(activeScene, currentShowGrid)
+                val lightsMutated = session.syncLightsAndEnvironmentIfNeeded(activeScene, activeShadingMode, activeSettings.shadowMapSize)
+                val ppMutated = session.syncPostProcessIfNeeded(activeScene.postProcess, activeShadingMode, activeSettings)
+                if (sceneMutated || lightsMutated || ppMutated || renderer.renderDirtyFlag) {
+                    renderer.renderDirtyFlag = false
+                    dirtyFramesRemaining = max(dirtyFramesRemaining, 5)
                 }
 
-                // Only recompute overlayHash and increment overlayFrameTick when camera, selection, gizmo, or scene actually moved
+                val continuousMode = activeSettings.taaEnabled ||
+                    renderer.isAnimating ||
+                    renderer.activeGizmoAxis >= 0 ||
+                    renderer.sculptIsStrokeActive
+
+                if (continuousMode || dirtyFramesRemaining > 0) {
+                    lastRenderedFrameNs = frameTimeNanos
+                    val sc = session.swapChain
+                    if (uiHelper.isReadyToRender && sc != null) {
+                        if (session.filamentRenderer.beginFrame(sc, frameTimeNanos)) {
+                            session.filamentRenderer.render(session.view)
+                            session.filamentRenderer.endFrame()
+                            if (!continuousMode && dirtyFramesRemaining > 0) {
+                                dirtyFramesRemaining--
+                            }
+
+                            frameCount++
+                            val elapsedNs = frameTimeNanos - lastFpsTimestampNs
+                            if (elapsedNs >= FILAMENT_FPS_INTERVAL_NS) {
+                                val fps = ((frameCount * 1_000_000_000L) / elapsedNs)
+                                    .toInt()
+                                    .coerceAtLeast(1)
+                                currentOnFpsUpdate(fps)
+                                frameCount = 0
+                                lastFpsTimestampNs = frameTimeNanos
+                            }
+                        }
+                    }
+                } else {
+                    // Reset FPS timer while completely idle so next burst reports true active FPS
+                    lastFpsTimestampNs = frameTimeNanos
+                    frameCount = 0
+                }
+
+                // Only recompute overlayHash and increment overlayFrameTick when visual overlay state changed
                 val selId = currentSelectedNodeId
                 val shadingOrd = activeShadingMode.ordinal
+                val interactionOrd = currentInteractionMode.ordinal
                 val gizmoOrd = currentGizmoTool.ordinal
                 val activeAxis = renderer.activeGizmoAxis
                 val structSig = session.lastStructureSignature
                 val transSig = session.lastTransformSignature
                 val outlineColorHex = activeSettings.outlineColorHex
                 val outlineThickness = activeSettings.outlineThickness
+                val scCursor = renderer.sculptCursor
+                var sculptOverlaySig = renderer.sculptRadius.toBits()
+                sculptOverlaySig = sculptOverlaySig * 31 + renderer.sculptStrength.toBits()
+                sculptOverlaySig = sculptOverlaySig * 31 + renderer.sculptBrush.ordinal
+                sculptOverlaySig = sculptOverlaySig * 31 + (if (renderer.sculptInvert) 1 else 0)
+                sculptOverlaySig = sculptOverlaySig * 31 + (if (renderer.sculptSymX) 2 else 0)
+                sculptOverlaySig = sculptOverlaySig * 31 + (if (renderer.sculptSymY) 4 else 0)
+                sculptOverlaySig = sculptOverlaySig * 31 + (if (renderer.sculptSymZ) 8 else 0)
+                sculptOverlaySig = sculptOverlaySig * 31 + renderer.sculptRadialSymmetry
+                if (scCursor != null) {
+                    sculptOverlaySig = sculptOverlaySig * 31 + scCursor.worldPos.x.toBits()
+                    sculptOverlaySig = sculptOverlaySig * 31 + scCursor.worldPos.y.toBits()
+                    sculptOverlaySig = sculptOverlaySig * 31 + scCursor.worldPos.z.toBits()
+                    sculptOverlaySig = sculptOverlaySig * 31 + scCursor.worldNormal.x.toBits()
+                    sculptOverlaySig = sculptOverlaySig * 31 + scCursor.worldNormal.y.toBits()
+                    sculptOverlaySig = sculptOverlaySig * 31 + scCursor.worldNormal.z.toBits()
+                }
 
                 val overlayChanged = !hasLastOverlaySnapshot ||
                     eye.x != lastEyeX ||
@@ -386,12 +483,14 @@ fun FilamentViewportHost(
                     cam.fovDeg != lastFovDeg ||
                     selId != lastSelectedId ||
                     shadingOrd != lastShadingOrd ||
+                    interactionOrd != lastInteractionOrd ||
                     gizmoOrd != lastGizmoOrd ||
                     activeAxis != lastActiveGizmoAxis ||
                     structSig != lastStructSig ||
                     transSig != lastTransSig ||
                     outlineColorHex != lastOutlineColorHex ||
-                    outlineThickness != lastOutlineThickness
+                    outlineThickness != lastOutlineThickness ||
+                    sculptOverlaySig != lastSculptOverlaySig
 
                 if (overlayChanged) {
                     hasLastOverlaySnapshot = true
@@ -404,12 +503,14 @@ fun FilamentViewportHost(
                     lastFovDeg = cam.fovDeg
                     lastSelectedId = selId
                     lastShadingOrd = shadingOrd
+                    lastInteractionOrd = interactionOrd
                     lastGizmoOrd = gizmoOrd
                     lastActiveGizmoAxis = activeAxis
                     lastStructSig = structSig
                     lastTransSig = transSig
                     lastOutlineColorHex = outlineColorHex
                     lastOutlineThickness = outlineThickness
+                    lastSculptOverlaySig = sculptOverlaySig
 
                     var overlayHash = eye.x.toBits()
                     overlayHash = overlayHash * 31 + eye.y.toBits()
@@ -420,12 +521,14 @@ fun FilamentViewportHost(
                     overlayHash = overlayHash * 31 + cam.fovDeg.toBits()
                     overlayHash = overlayHash * 31 + (selId?.hashCode() ?: 0)
                     overlayHash = overlayHash * 31 + shadingOrd
+                    overlayHash = overlayHash * 31 + interactionOrd
                     overlayHash = overlayHash * 31 + gizmoOrd
                     overlayHash = overlayHash * 31 + activeAxis
                     overlayHash = overlayHash * 31 + structSig
                     overlayHash = overlayHash * 31 + transSig
                     overlayHash = overlayHash * 31 + outlineColorHex.hashCode()
                     overlayHash = overlayHash * 31 + outlineThickness.toBits()
+                    overlayHash = overlayHash * 31 + sculptOverlaySig
 
                     if (overlayHash != lastOverlayStateHash) {
                         lastOverlayStateHash = overlayHash
@@ -440,6 +543,7 @@ fun FilamentViewportHost(
                 Lifecycle.Event.ON_RESUME -> {
                     if (!isRunning) {
                         isRunning = true
+                        dirtyFramesRemaining = 6
                         frameCount = 0
                         lastFpsTimestampNs = System.nanoTime()
                         lastRenderedFrameNs = 0L
@@ -459,6 +563,7 @@ fun FilamentViewportHost(
 
         onDispose {
             isRunning = false
+            renderer.filamentCaptureHandler = null
             choreographer.removeFrameCallback(frameCallback)
             lifecycleOwner.lifecycle.removeObserver(observer)
             surfaceView.removeOnLayoutChangeListener(layoutListener)
@@ -475,7 +580,6 @@ fun FilamentViewportHost(
         )
 
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // Read tick so overlay stays frame-locked to OrbitCamera and active drags
             @Suppress("UNUSED_VARIABLE")
             val tick = overlayFrameTick
             val w = size.width
@@ -488,7 +592,7 @@ fun FilamentViewportHost(
             val vp = projMat * viewMat
             val eye = renderer.camera.getEyePosition()
 
-            // 1. Wireframe / X-Ray Projected Mesh Edges Overlay
+            // 1. Batched Wireframe / X-Ray Projected Mesh Edges Overlay
             if (currentShadingMode == ShadingMode.WIREFRAME || currentShadingMode == ShadingMode.XRAY) {
                 drawMeshEdgesOverlay(
                     scene = currentScene,
@@ -496,11 +600,13 @@ fun FilamentViewportHost(
                     width = w,
                     height = h,
                     isXray = (currentShadingMode == ShadingMode.XRAY),
-                    outlineColor = Color(currentSettings.outlineColorHex)
+                    outlineColor = Color(currentSettings.outlineColorHex),
+                    edgePath = edgePath,
+                    scratch = edgeScratch
                 )
             }
 
-            // 2. Crisp Blue Selection Outline
+            // 2. Crisp Batched Selection Outline
             val selId = currentSelectedNodeId
             if (selId != null) {
                 val selNode = currentScene.findNode(selId)
@@ -517,7 +623,8 @@ fun FilamentViewportHost(
                         width = w,
                         height = h,
                         outlineColor = outlineColor,
-                        strokeWidth = strokePx
+                        strokeWidth = strokePx,
+                        outlinePath = outlinePath
                     )
                 }
             }
@@ -548,7 +655,24 @@ fun FilamentViewportHost(
                         vp = vp,
                         width = w,
                         height = h,
-                        arrowheadPath = arrowheadPath
+                        arrowheadPath = arrowheadPath,
+                        ringPath = gizmoPath
+                    )
+                }
+            }
+
+            // 5. 3D Surface-Aligned Sculpt Brush Cursor + Symmetry Ghost Rings & Mask Preview
+            if (currentInteractionMode == InteractionMode.SCULPT && selId != null) {
+                val selNode = currentScene.findNode(selId)
+                if (selNode != null && selNode.visible && selNode.mesh != null) {
+                    drawSculptCursorOverlay(
+                        scene = currentScene,
+                        node = selNode,
+                        renderer = renderer,
+                        vp = vp,
+                        width = w,
+                        height = h,
+                        cursorPath = cursorPath
                     )
                 }
             }
@@ -573,8 +697,24 @@ private class FilamentSession private constructor(
     val assetLoader: AssetLoader,
     val resourceLoader: ResourceLoader
 ) {
+    private class LiveMeshOverride(
+        val vertexBuffer: VertexBuffer,
+        val indexBuffer: IndexBuffer,
+        val posBufs: Array<ByteBuffer>,
+        val tanBufs: Array<ByteBuffer>,
+        val uvBuf: ByteBuffer,
+        val idxBuf: ByteBuffer,
+        val vertexCount: Int,
+        val indexCount: Int,
+        var bufToggle: Int = 0,
+        var lastRevision: Int = -1
+    )
+
     var swapChain: SwapChain? = null
     private var currentAsset: FilamentAsset? = null
+    private val nodeEntityMap = HashMap<String, Int>()
+    private val liveMeshOverrides = HashMap<String, LiveMeshOverride>()
+    private var lastLoadedNodesById = HashMap<String, SceneNode>()
     private val activeLightEntities = ArrayList<Int>()
     private var currentIndirectLight: IndirectLight? = null
     private var currentSkybox: Skybox? = null
@@ -585,6 +725,7 @@ private class FilamentSession private constructor(
         private set
     var lastTransformSignature: Int = 0
         private set
+    private var lastTopologySignature: Int = 0
     private var lastCheckedScene: StudioScene? = null
     private var lastCheckedShowGrid: Boolean = true
     private var lastLightScene: StudioScene? = null
@@ -596,6 +737,206 @@ private class FilamentSession private constructor(
     private var lastPostProcessShadingMode: ShadingMode? = null
     private var lastPostProcessStudioSettings: StudioSettings? = null
     private var destroyed = false
+
+    private fun clearLiveMeshOverrides() {
+        for (ov in liveMeshOverrides.values) {
+            runCatching { engine.destroyVertexBuffer(ov.vertexBuffer) }
+            runCatching { engine.destroyIndexBuffer(ov.indexBuffer) }
+        }
+        liveMeshOverrides.clear()
+    }
+
+    private fun packPositionsAndTangents(
+        mesh: MeshData,
+        posBuf: ByteBuffer,
+        tanBuf: ByteBuffer
+    ) {
+        posBuf.clear()
+        val pf = posBuf.asFloatBuffer()
+        pf.put(mesh.vertices, 0, mesh.vertexCount * 3)
+        posBuf.position(0)
+        posBuf.limit(mesh.vertexCount * 12)
+
+        tanBuf.clear()
+        val tf = tanBuf.asFloatBuffer()
+        val normals = mesh.normals
+        val vCount = mesh.vertexCount
+        for (v in 0 until vCount) {
+            val o = v * 3
+            var nx = if (o + 2 < normals.size) normals[o] else 0f
+            var ny = if (o + 2 < normals.size) normals[o + 1] else 1f
+            var nz = if (o + 2 < normals.size) normals[o + 2] else 0f
+            val nLenSq = nx * nx + ny * ny + nz * nz
+            if (nLenSq > 1e-10f) {
+                val inv = 1f / sqrt(nLenSq)
+                nx *= inv; ny *= inv; nz *= inv
+            } else {
+                nx = 0f; ny = 1f; nz = 0f
+            }
+            // Orthonormal right-handed TBN basis -> unit quaternion (qx, qy, qz, qw)
+            val upX = if (abs(ny) < 0.99f) 0f else 1f
+            val upY = if (abs(ny) < 0.99f) 1f else 0f
+            var tx = upY * nz
+            var ty = -upX * nz
+            var tz = upX * ny - upY * nx
+            val tLenSq = tx * tx + ty * ty + tz * tz
+            if (tLenSq > 1e-10f) {
+                val inv = 1f / sqrt(tLenSq)
+                tx *= inv; ty *= inv; tz *= inv
+            } else {
+                tx = 1f; ty = 0f; tz = 0f
+            }
+            val bx = ny * tz - nz * ty
+            val by = nz * tx - nx * tz
+            val bz = nx * ty - ny * tx
+
+            // Shepperd's method for 3x3 rotation [T, B, N] -> quaternion
+            val trace = tx + by + nz
+            val qx: Float
+            val qy: Float
+            val qz: Float
+            val qw: Float
+            if (trace > 0f) {
+                val s = sqrt(trace + 1f) * 2f
+                qw = 0.25f * s
+                qx = (bz - ny) / s
+                qy = (nx - tz) / s
+                qz = (ty - bx) / s
+            } else if (tx > by && tx > nz) {
+                val s = sqrt(max(1e-6f, 1f + tx - by - nz)) * 2f
+                qw = (bz - ny) / s
+                qx = 0.25f * s
+                qy = (bx + ty) / s
+                qz = (nx + tz) / s
+            } else if (by > nz) {
+                val s = sqrt(max(1e-6f, 1f + by - tx - nz)) * 2f
+                qw = (nx - tz) / s
+                qx = (bx + ty) / s
+                qy = 0.25f * s
+                qz = (ny + bz) / s
+            } else {
+                val s = sqrt(max(1e-6f, 1f + nz - tx - by)) * 2f
+                qw = (ty - bx) / s
+                qx = (nx + tz) / s
+                qy = (ny + bz) / s
+                qz = 0.25f * s
+            }
+            tf.put(qx).put(qy).put(qz).put(qw)
+        }
+        tanBuf.position(0)
+        tanBuf.limit(vCount * 16)
+    }
+
+    private fun updateMeshInPlace(nodeId: String, entity: Int, mesh: MeshData): Boolean {
+        val rm = engine.renderableManager
+        if (!rm.hasComponent(entity)) return false
+        val vCount = mesh.vertexCount
+        val iCount = mesh.indices.size
+        if (vCount <= 0 || iCount <= 0) return false
+
+        var ov = liveMeshOverrides[nodeId]
+        val isNew = ov == null || ov.vertexCount != vCount || ov.indexCount != iCount
+        if (isNew) {
+            if (ov != null) {
+                runCatching { engine.destroyVertexBuffer(ov.vertexBuffer) }
+                runCatching { engine.destroyIndexBuffer(ov.indexBuffer) }
+                liveMeshOverrides.remove(nodeId)
+            }
+            val pos0 = ByteBuffer.allocateDirect(vCount * 12).order(ByteOrder.nativeOrder())
+            val pos1 = ByteBuffer.allocateDirect(vCount * 12).order(ByteOrder.nativeOrder())
+            val tan0 = ByteBuffer.allocateDirect(vCount * 16).order(ByteOrder.nativeOrder())
+            val tan1 = ByteBuffer.allocateDirect(vCount * 16).order(ByteOrder.nativeOrder())
+            val uvBuf = ByteBuffer.allocateDirect(vCount * 8).order(ByteOrder.nativeOrder())
+            val uvFloat = uvBuf.asFloatBuffer()
+            if (mesh.uvs.size >= vCount * 2) {
+                uvFloat.put(mesh.uvs, 0, vCount * 2)
+            } else {
+                for (k in 0 until vCount * 2) uvFloat.put(0f)
+            }
+            uvBuf.position(0)
+            val idxBuf = ByteBuffer.allocateDirect(iCount * 4).order(ByteOrder.nativeOrder())
+            idxBuf.asIntBuffer().put(mesh.indices, 0, iCount)
+            idxBuf.position(0)
+
+            val vb = VertexBuffer.Builder()
+                .vertexCount(vCount)
+                .bufferCount(3)
+                .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3)
+                .attribute(VertexBuffer.VertexAttribute.TANGENTS, 1, VertexBuffer.AttributeType.FLOAT4)
+                .attribute(VertexBuffer.VertexAttribute.UV0, 2, VertexBuffer.AttributeType.FLOAT2)
+                .build(engine)
+            val ib = IndexBuffer.Builder()
+                .indexCount(iCount)
+                .bufferType(IndexBuffer.Builder.IndexType.UINT)
+                .build(engine)
+            vb.setBufferAt(engine, 2, uvBuf)
+            ib.setBuffer(engine, idxBuf)
+
+            ov = LiveMeshOverride(
+                vertexBuffer = vb,
+                indexBuffer = ib,
+                posBufs = arrayOf(pos0, pos1),
+                tanBufs = arrayOf(tan0, tan1),
+                uvBuf = uvBuf,
+                idxBuf = idxBuf,
+                vertexCount = vCount,
+                indexCount = iCount
+            )
+            liveMeshOverrides[nodeId] = ov
+        }
+
+        val slot = ov!!.bufToggle
+        ov.bufToggle = slot xor 1
+        val posBuf = ov.posBufs[slot]
+        val tanBuf = ov.tanBufs[slot]
+        packPositionsAndTangents(mesh, posBuf, tanBuf)
+        ov.vertexBuffer.setBufferAt(engine, 0, posBuf)
+        ov.vertexBuffer.setBufferAt(engine, 1, tanBuf)
+        ov.lastRevision = mesh.revision
+
+        val ri = rm.getInstance(entity)
+        if (isNew) {
+            rm.setGeometryAt(ri, 0, RenderableManager.PrimitiveType.TRIANGLES, ov.vertexBuffer, ov.indexBuffer)
+        }
+        val aabb = mesh.cachedAABB
+        val cx = (aabb.min.x + aabb.max.x) * 0.5f
+        val cy = (aabb.min.y + aabb.max.y) * 0.5f
+        val cz = (aabb.min.z + aabb.max.z) * 0.5f
+        val hx = max((aabb.max.x - aabb.min.x) * 0.5f, 0.01f)
+        val hy = max((aabb.max.y - aabb.min.y) * 0.5f, 0.01f)
+        val hz = max((aabb.max.z - aabb.min.z) * 0.5f, 0.01f)
+        rm.setAxisAlignedBoundingBox(ri, FilamentBox(cx, cy, cz, hx, hy, hz))
+        return true
+    }
+
+    private fun tryUpdateMaterialScalars(entity: Int, mat: MaterialData): Boolean {
+        val rm = engine.renderableManager
+        if (!rm.hasComponent(entity)) return false
+        val ri = rm.getInstance(entity)
+        val mi = runCatching { rm.getMaterialInstanceAt(ri, 0) }.getOrNull() ?: return false
+        val filamentMat = mi.material
+        if (!filamentMat.hasParameter("baseColorFactor")) return false
+        val r = mat.baseColor.getOrElse(0) { 0.8f }.coerceIn(0f, 1f)
+        val g = mat.baseColor.getOrElse(1) { 0.8f }.coerceIn(0f, 1f)
+        val b = mat.baseColor.getOrElse(2) { 0.8f }.coerceIn(0f, 1f)
+        val a = (mat.baseColor.getOrElse(3) { 1f } * mat.opacity).coerceIn(0f, 1f)
+        mi.setParameter("baseColorFactor", Colors.RgbaType.SRGB, r, g, b, a)
+        if (filamentMat.hasParameter("metallicFactor") && mat.metallicTextureUri.isNullOrBlank()) {
+            mi.setParameter("metallicFactor", mat.metallic.coerceIn(0f, 1f))
+        }
+        if (filamentMat.hasParameter("roughnessFactor") && mat.roughnessTextureUri.isNullOrBlank()) {
+            mi.setParameter("roughnessFactor", mat.roughness.coerceIn(0f, 1f))
+        }
+        if (filamentMat.hasParameter("emissiveFactor")) {
+            val er = (mat.emissiveColor.getOrElse(0) { 0f } * mat.emissiveStrength).coerceIn(0f, 1f)
+            val eg = (mat.emissiveColor.getOrElse(1) { 0f } * mat.emissiveStrength).coerceIn(0f, 1f)
+            val eb = (mat.emissiveColor.getOrElse(2) { 0f } * mat.emissiveStrength).coerceIn(0f, 1f)
+            mi.setParameter("emissiveFactor", Colors.RgbType.SRGB, er, eg, eb)
+        }
+        rm.setCastShadows(ri, mat.castShadows)
+        rm.setReceiveShadows(ri, mat.receiveShadows)
+        return true
+    }
 
     companion object {
         fun create(context: Context, renderEngine: RenderEngine): FilamentSession {
@@ -656,16 +997,21 @@ private class FilamentSession private constructor(
         }
     }
 
-    fun syncSceneIfNeeded(scene: StudioScene, showGrid: Boolean) {
-        if (destroyed) return
-        if (scene === lastCheckedScene && showGrid == lastCheckedShowGrid && currentAsset != null) return
+    fun syncSceneIfNeeded(scene: StudioScene, showGrid: Boolean): Boolean {
+        if (destroyed) return false
+        if (scene === lastCheckedScene && showGrid == lastCheckedShowGrid && currentAsset != null) return false
         lastCheckedScene = scene
         lastCheckedShowGrid = showGrid
+
+        val topoSig = computeTopologySignature(scene, showGrid)
         val structSig = computeStructureSignature(scene, showGrid)
-        if (structSig != lastStructureSignature || currentAsset == null) {
+
+        if (topoSig != lastTopologySignature || currentAsset == null) {
+            lastTopologySignature = topoSig
             lastStructureSignature = structSig
             lastTransformSignature = computeTransformSignature(scene)
 
+            var rebuilt = false
             runCatching {
                 val glbBytes = ModelExchange.exportGlbToBytes(
                     scene = scene,
@@ -673,8 +1019,10 @@ private class FilamentSession private constructor(
                     includeStudioGrid = showGrid,
                     context = appContext
                 )
-                if (glbBytes.isEmpty()) return
+                if (glbBytes.isEmpty()) return false
 
+                clearLiveMeshOverrides()
+                nodeEntityMap.clear()
                 currentAsset?.let { oldAsset ->
                     filamentScene.removeEntities(oldAsset.entities)
                     assetLoader.destroyAsset(oldAsset)
@@ -687,11 +1035,17 @@ private class FilamentSession private constructor(
                     asset.releaseSourceData()
                     val gridEntity = asset.getFirstEntityByName("__ROMODEL_FLOOR_GRID__")
                     val rm = engine.renderableManager
-                    val nodeByEntity = HashMap<Int, com.logosforgestudios.romodel.engine.scene.SceneNode>()
+                    val nextMap = HashMap<String, SceneNode>(scene.nodes.size * 2)
+                    val nodeByEntity = HashMap<Int, SceneNode>()
                     for (n in scene.nodes) {
                         val ent = asset.getFirstEntityByName(n.id)
-                        if (ent != 0) nodeByEntity[ent] = n
+                        if (ent != 0) {
+                            nodeEntityMap[n.id] = ent
+                            nodeByEntity[ent] = n
+                        }
+                        nextMap[n.id] = n
                     }
+                    lastLoadedNodesById = nextMap
                     for (ent in asset.entities) {
                         if (rm.hasComponent(ent)) {
                             val ri = rm.getInstance(ent)
@@ -703,24 +1057,54 @@ private class FilamentSession private constructor(
                     }
                     filamentScene.addEntities(asset.entities)
                     currentAsset = asset
+                    rebuilt = true
                 }
             }.onFailure { err ->
                 Log.w(FILAMENT_TAG, "Skipped malformed mesh during GLB sync: ${err.message}")
             }
-            return
+            return rebuilt
+        }
+
+        var mutated = false
+
+        // Fast path: live in-place VertexBuffer/MaterialInstance updates without GLB rebuild!
+        if (structSig != lastStructureSignature) {
+            lastStructureSignature = structSig
+            val updatedNodesById = HashMap<String, SceneNode>(scene.nodes.size * 2)
+            for (node in scene.nodes) {
+                updatedNodesById[node.id] = node
+                if (!node.visible || node.type != NodeType.MESH) continue
+                val prev = lastLoadedNodesById[node.id] ?: continue
+                val entity = nodeEntityMap[node.id] ?: continue
+
+                val mesh = node.mesh
+                val prevMesh = prev.mesh
+                if (mesh != null && prevMesh != null &&
+                    (mesh.revision != prevMesh.revision || mesh.vertices !== prevMesh.vertices || mesh.normals !== prevMesh.normals)
+                ) {
+                    if (updateMeshInPlace(node.id, entity, mesh)) {
+                        mutated = true
+                    }
+                }
+                if (node.material != prev.material) {
+                    if (tryUpdateMaterialScalars(entity, node.material)) {
+                        mutated = true
+                    }
+                }
+            }
+            lastLoadedNodesById = updatedNodesById
         }
 
         val transSig = computeTransformSignature(scene)
         if (transSig != lastTransformSignature) {
             lastTransformSignature = transSig
-            val asset = currentAsset ?: return
             val tm = engine.transformManager
             tm.openLocalTransformTransaction()
             try {
                 for (node in scene.nodes) {
                     if (!node.visible) continue
-                    val entity = asset.getFirstEntityByName(node.id)
-                    if (entity != 0 && tm.hasComponent(entity)) {
+                    val entity = nodeEntityMap[node.id] ?: continue
+                    if (tm.hasComponent(entity)) {
                         val ti = tm.getInstance(entity)
                         tm.setTransform(ti, node.transform.toMatrix().m)
                     }
@@ -728,24 +1112,26 @@ private class FilamentSession private constructor(
             } finally {
                 tm.commitLocalTransformTransaction()
             }
+            mutated = true
         }
+        return mutated
     }
 
-    fun syncLightsAndEnvironmentIfNeeded(scene: StudioScene, shadingMode: ShadingMode, shadowMapSize: Int) {
-        if (destroyed) return
+    fun syncLightsAndEnvironmentIfNeeded(scene: StudioScene, shadingMode: ShadingMode, shadowMapSize: Int): Boolean {
+        if (destroyed) return false
         val clampedShadowMapSize = shadowMapSize.coerceIn(512, 4096)
         if (scene === lastLightScene &&
             shadingMode == lastLightShadingMode &&
             clampedShadowMapSize == lastShadowMapSize &&
             currentIndirectLight != null &&
             currentSkybox != null
-        ) return
+        ) return false
         lastLightScene = scene
         lastLightShadingMode = shadingMode
         lastShadowMapSize = clampedShadowMapSize
 
         val sig = computeLightEnvSignature(scene, shadingMode, clampedShadowMapSize)
-        if (sig == lastLightEnvSignature && currentIndirectLight != null && currentSkybox != null) return
+        if (sig == lastLightEnvSignature && currentIndirectLight != null && currentSkybox != null) return false
         lastLightEnvSignature = sig
 
         runCatching {
@@ -962,19 +1348,20 @@ private class FilamentSession private constructor(
         }.onFailure { err ->
             Log.w(FILAMENT_TAG, "Failed updating Filament lights/IBL: ${err.message}")
         }
+        return true
     }
 
     fun syncPostProcessIfNeeded(
         pp: PostProcessSettings,
         shadingMode: ShadingMode,
         settings: StudioSettings
-    ) {
-        if (destroyed) return
+    ): Boolean {
+        if (destroyed) return false
         if (pp === lastPostProcessRef &&
             shadingMode == lastPostProcessShadingMode &&
             settings === lastPostProcessStudioSettings &&
             currentColorGrading != null
-        ) return
+        ) return false
 
         val prevSettings = lastPostProcessStudioSettings
         if (pp == lastPostProcessSnapshot &&
@@ -994,7 +1381,7 @@ private class FilamentSession private constructor(
         ) {
             lastPostProcessRef = pp
             lastPostProcessStudioSettings = settings
-            return
+            return false
         }
 
         lastPostProcessRef = pp
@@ -1199,12 +1586,15 @@ private class FilamentSession private constructor(
         }.onFailure { err ->
             Log.w(FILAMENT_TAG, "Failed applying Filament PostProcessSettings: ${err.message}")
         }
+        return true
     }
 
     fun destroy() {
         if (destroyed) return
         destroyed = true
         runCatching {
+            clearLiveMeshOverrides()
+            nodeEntityMap.clear()
             currentAsset?.let { asset ->
                 filamentScene.removeEntities(asset.entities)
                 assetLoader.destroyAsset(asset)
@@ -1338,6 +1728,50 @@ private class FilamentSession private constructor(
         else -> Triple(-u, -v, -1f) // -Z
     }
 
+    /**
+     * Topology + shader-variant signature: changes only when nodes, visibility, parent hierarchy,
+     * mesh vertex/index counts, or material shader/texture flags change (requiring GLB reload).
+     */
+    private fun computeTopologySignature(scene: StudioScene, showGrid: Boolean): Int {
+        var h = if (showGrid) 1009 else 37
+        h = h * 31 + scene.nodes.size
+        for (node in scene.nodes) {
+            if (!node.visible) continue
+            h = h * 31 + node.id.hashCode()
+            h = h * 31 + node.type.ordinal
+            h = h * 31 + (node.parentId?.hashCode() ?: 0)
+            if (node.type == NodeType.MESH) {
+                val m = node.material
+                h = h * 31 + m.alphaMode.ordinal
+                h = h * 31 + m.alphaCutoff.toBits()
+                h = h * 31 + (if (m.doubleSided) 1 else 0)
+                h = h * 31 + (if (m.unshaded) 2 else 0)
+                h = h * 31 + m.normalScale.toBits()
+                h = h * 31 + m.aoStrength.toBits()
+                h = h * 31 + m.uvScaleX.toBits()
+                h = h * 31 + m.uvScaleY.toBits()
+                h = h * 31 + m.uvOffsetX.toBits()
+                h = h * 31 + m.uvOffsetY.toBits()
+                h = h * 31 + (m.albedoTextureUri?.hashCode() ?: 0)
+                h = h * 31 + (m.normalTextureUri?.hashCode() ?: 0)
+                h = h * 31 + (m.roughnessTextureUri?.hashCode() ?: 0)
+                h = h * 31 + (m.metallicTextureUri?.hashCode() ?: 0)
+                h = h * 31 + (m.aoTextureUri?.hashCode() ?: 0)
+                h = h * 31 + (m.emissiveTextureUri?.hashCode() ?: 0)
+                val mesh = node.mesh
+                if (mesh != null) {
+                    h = h * 31 + mesh.vertices.size
+                    h = h * 31 + mesh.indices.size
+                }
+            }
+        }
+        return h
+    }
+
+    /**
+     * Full content signature including monotonic [MeshData.revision] and scalar material props
+     * so every sculpt dab triggers an in-place VertexBuffer update without GLB rebuild.
+     */
     private fun computeStructureSignature(scene: StudioScene, showGrid: Boolean): Int {
         var h = if (showGrid) 1009 else 37
         h = h * 31 + scene.nodes.size
@@ -1352,12 +1786,9 @@ private class FilamentSession private constructor(
                 if (mesh != null) {
                     h = h * 31 + mesh.vertices.size
                     h = h * 31 + mesh.indices.size
-                    val step = max(1, mesh.vertices.size / 16)
-                    var i = 0
-                    while (i < mesh.vertices.size) {
-                        h = h * 31 + mesh.vertices[i].toBits()
-                        i += step
-                    }
+                    h = h * 31 + mesh.revision
+                    h = h * 31 + System.identityHashCode(mesh.vertices)
+                    h = h * 31 + System.identityHashCode(mesh.normals)
                 }
             }
         }
@@ -1457,42 +1888,83 @@ private fun projectWorldToCanvas(world: Vec3, vp: Mat4, width: Float, height: Fl
     return Offset(sx, sy)
 }
 
+private class WireframeScratch {
+    var xs: FloatArray = FloatArray(0)
+    var ys: FloatArray = FloatArray(0)
+    var valid: BooleanArray = BooleanArray(0)
+
+    fun ensure(vCount: Int) {
+        if (xs.size < vCount) {
+            val next = max(vCount, max(256, xs.size * 2))
+            xs = FloatArray(next)
+            ys = FloatArray(next)
+            valid = BooleanArray(next)
+        }
+    }
+}
+
 private fun DrawScope.drawMeshEdgesOverlay(
     scene: StudioScene,
     vp: Mat4,
     width: Float,
     height: Float,
     isXray: Boolean,
-    outlineColor: Color
+    outlineColor: Color,
+    edgePath: Path,
+    scratch: WireframeScratch
 ) {
     val edgeColor = if (isXray) outlineColor.copy(alpha = 0.28f) else Color(0xCCDAE3F0)
     val strokeW = if (isXray) 1.2f else 1.5f
+    val halfW = width * 0.5f
+    val halfH = height * 0.5f
+
     for (node in scene.nodes) {
         if (!node.visible || node.type != NodeType.MESH) continue
         val mesh = node.mesh ?: continue
-        if (mesh.triangleCount <= 0 || mesh.triangleCount > 8000) continue
-        val world = scene.getWorldMatrix(node.id)
+        if (mesh.triangleCount <= 0 || mesh.triangleCount > 16000) continue
+        val mvp = (vp * scene.getWorldMatrix(node.id)).m
         val vCount = mesh.vertexCount
-        val projected = arrayOfNulls<Offset>(vCount)
+        val verts = mesh.vertices
+        scratch.ensure(vCount)
+        val xs = scratch.xs
+        val ys = scratch.ys
+        val valid = scratch.valid
+
         for (v in 0 until vCount) {
             val b = v * 3
-            val wp = world.transformPoint(Vec3(mesh.vertices[b], mesh.vertices[b + 1], mesh.vertices[b + 2]))
-            projected[v] = projectWorldToCanvas(wp, vp, width, height)
+            val vx = verts[b]; val vy = verts[b + 1]; val vz = verts[b + 2]
+            val cw = mvp[3] * vx + mvp[7] * vy + mvp[11] * vz + mvp[15]
+            if (cw <= 0.001f) {
+                valid[v] = false
+                continue
+            }
+            val invW = 1f / cw
+            val ndcX = (mvp[0] * vx + mvp[4] * vy + mvp[8] * vz + mvp[12]) * invW
+            val ndcY = (mvp[1] * vx + mvp[5] * vy + mvp[9] * vz + mvp[13]) * invW
+            if (ndcX < -2.5f || ndcX > 2.5f || ndcY < -2.5f || ndcY > 2.5f) {
+                valid[v] = false
+                continue
+            }
+            xs[v] = (ndcX + 1f) * halfW
+            ys[v] = (1f - ndcY) * halfH
+            valid[v] = true
         }
+
+        edgePath.reset()
+        val indices = mesh.indices
         var t = 0
-        while (t + 2 < mesh.indices.size) {
-            val i0 = mesh.indices[t]
-            val i1 = mesh.indices[t + 1]
-            val i2 = mesh.indices[t + 2]
+        while (t + 2 < indices.size) {
+            val i0 = indices[t]
+            val i1 = indices[t + 1]
+            val i2 = indices[t + 2]
             t += 3
             if (i0 !in 0 until vCount || i1 !in 0 until vCount || i2 !in 0 until vCount) continue
-            val p0 = projected[i0]
-            val p1 = projected[i1]
-            val p2 = projected[i2]
-            if (p0 != null && p1 != null) drawLine(edgeColor, p0, p1, strokeWidth = strokeW)
-            if (p1 != null && p2 != null) drawLine(edgeColor, p1, p2, strokeWidth = strokeW)
-            if (p2 != null && p0 != null) drawLine(edgeColor, p2, p0, strokeWidth = strokeW)
+            val v0 = valid[i0]; val v1 = valid[i1]; val v2 = valid[i2]
+            if (v0 && v1) { edgePath.moveTo(xs[i0], ys[i0]); edgePath.lineTo(xs[i1], ys[i1]) }
+            if (v1 && v2) { edgePath.moveTo(xs[i1], ys[i1]); edgePath.lineTo(xs[i2], ys[i2]) }
+            if (v2 && v0) { edgePath.moveTo(xs[i2], ys[i2]); edgePath.lineTo(xs[i0], ys[i0]) }
         }
+        drawPath(path = edgePath, color = edgeColor, style = Stroke(width = strokeW))
     }
 }
 
@@ -1630,14 +2102,13 @@ private fun worldUpper3x3Determinant(world: Mat4): Float {
         m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
-private fun DrawScope.drawProjectedLocalSegment(
+private fun appendProjectedLocalSegment(
     ax: Float, ay: Float, az: Float,
     bx: Float, by: Float, bz: Float,
     mvp: FloatArray,
     halfW: Float,
     halfH: Float,
-    color: Color,
-    strokeWidth: Float
+    path: Path
 ): Boolean {
     val aw = mvp[3] * ax + mvp[7] * ay + mvp[11] * az + mvp[15]
     if (aw <= 0.001f) return false
@@ -1654,13 +2125,8 @@ private fun DrawScope.drawProjectedLocalSegment(
     val ndcBy = (mvp[1] * bx + mvp[5] * by + mvp[9] * bz + mvp[13]) * invBw
     if (ndcBx < -2.5f || ndcBx > 2.5f || ndcBy < -2.5f || ndcBy > 2.5f) return false
 
-    drawLine(
-        color = color,
-        start = Offset((ndcAx + 1f) * halfW, (1f - ndcAy) * halfH),
-        end = Offset((ndcBx + 1f) * halfW, (1f - ndcBy) * halfH),
-        strokeWidth = strokeWidth,
-        cap = StrokeCap.Round
-    )
+    path.moveTo((ndcAx + 1f) * halfW, (1f - ndcAy) * halfH)
+    path.lineTo((ndcBx + 1f) * halfW, (1f - ndcBy) * halfH)
     return true
 }
 
@@ -1673,7 +2139,8 @@ private fun DrawScope.drawSelectedOutlineOverlay(
     width: Float,
     height: Float,
     outlineColor: Color,
-    strokeWidth: Float
+    strokeWidth: Float,
+    outlinePath: Path
 ) {
     val world = scene.getWorldMatrix(node.id)
     val mesh = node.mesh
@@ -1682,8 +2149,9 @@ private fun DrawScope.drawSelectedOutlineOverlay(
         val mvp = (vp * world).m
         val halfW = width * 0.5f
         val halfH = height * 0.5f
+        outlinePath.reset()
 
-        // Zero-allocation silhouette projection from precomputed local edge pairs
+        // Zero-allocation silhouette projection batched into a single Path draw call
         if (outlineCache != null && outlineCache.edgeCount > 0 && outlineCache.triCount > 0) {
             val det = worldUpper3x3Determinant(world)
             if (abs(det) > 1e-8f) {
@@ -1727,22 +2195,24 @@ private fun DrawScope.drawSelectedOutlineOverlay(
 
                     val b0 = edgeV0[e] * 3
                     val b1 = edgeV1[e] * 3
-                    if (drawProjectedLocalSegment(
+                    if (appendProjectedLocalSegment(
                             verts[b0], verts[b0 + 1], verts[b0 + 2],
                             verts[b1], verts[b1 + 1], verts[b1 + 2],
-                            mvp, halfW, halfH, outlineColor, strokeWidth
+                            mvp, halfW, halfH, outlinePath
                         )
                     ) {
                         drawn++
                     }
                 }
-                if (drawn > 0) return
+                if (drawn > 0) {
+                    drawPath(path = outlinePath, color = outlineColor, style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
+                    return
+                }
             }
         }
 
-        // Zero-allocation oriented bounding box wireframe fallback from cached local AABB corners
         val corners = outlineCache?.localAabbCorners ?: run {
-            val aabb = mesh.computeAABB()
+            val aabb = mesh.cachedAABB
             val mn = aabb.min
             val mx = aabb.max
             floatArrayOf(
@@ -1755,14 +2225,14 @@ private fun DrawScope.drawSelectedOutlineOverlay(
             val a = AABB_EDGE_INDICES[idx] * 3
             val b = AABB_EDGE_INDICES[idx + 1] * 3
             idx += 2
-            drawProjectedLocalSegment(
+            appendProjectedLocalSegment(
                 corners[a], corners[a + 1], corners[a + 2],
                 corners[b], corners[b + 1], corners[b + 2],
-                mvp, halfW, halfH, outlineColor, strokeWidth
+                mvp, halfW, halfH, outlinePath
             )
         }
+        drawPath(path = outlinePath, color = outlineColor, style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
     } else {
-        // Non-mesh node selection ring
         val pos = Vec3(world.m[12], world.m[13], world.m[14])
         val pt = projectWorldToCanvas(pos, vp, width, height) ?: return
         drawCircle(
@@ -1795,7 +2265,6 @@ private fun DrawScope.drawLightIconsOverlay(
         val tint = Color(r, g, b, 0.95f)
         val isSelected = node.id == selectedNodeId
 
-        // Soft halo + crisp core bulb
         drawCircle(color = tint.copy(alpha = 0.24f), radius = 16f, center = center)
         drawCircle(color = tint, radius = 6.5f, center = center)
         drawCircle(
@@ -1805,7 +2274,6 @@ private fun DrawScope.drawLightIconsOverlay(
             style = Stroke(width = if (isSelected) 2.6f else 1.6f)
         )
 
-        // Radiating rays around the light icon
         for (k in 0 until 8) {
             val angle = (k * PI / 4.0).toFloat()
             val inner = 13f
@@ -1830,7 +2298,8 @@ private fun DrawScope.drawTransformGizmoOverlay(
     vp: Mat4,
     width: Float,
     height: Float,
-    arrowheadPath: Path
+    arrowheadPath: Path,
+    ringPath: Path
 ) {
     val world = scene.getWorldMatrix(node.id)
     val origin = Vec3(world.m[12], world.m[13], world.m[14])
@@ -1839,9 +2308,9 @@ private fun DrawScope.drawTransformGizmoOverlay(
 
     val axes = arrayOf(Vec3.UNIT_X, Vec3.UNIT_Y, Vec3.UNIT_Z)
     val colors = arrayOf(
-        Color(0xFFF23D3D), // X Red
-        Color(0xFF3DE057), // Y Green
-        Color(0xFF3D8AFA)  // Z Blue
+        Color(0xFFF23D3D),
+        Color(0xFF3DE057),
+        Color(0xFF3D8AFA)
     )
     val highlight = Color(0xFFFFEB3D)
 
@@ -1888,25 +2357,167 @@ private fun DrawScope.drawTransformGizmoOverlay(
                     1 -> Vec3.UNIT_Z
                     else -> Vec3.UNIT_Y
                 }
-                val segments = 36
-                var prev: Offset? = null
+                val segments = 40
+                ringPath.reset()
+                var started = false
                 for (s in 0..segments) {
                     val a = (2.0 * PI * s / segments).toFloat()
                     val pt3d = origin + (u * (cos(a) * scale)) + (v * (sin(a) * scale))
                     val pt2d = projectWorldToCanvas(pt3d, vp, width, height)
-                    if (prev != null && pt2d != null) {
-                        drawLine(
-                            color = col,
-                            start = prev,
-                            end = pt2d,
-                            strokeWidth = if (axis == activeAxis) 4.8f else 3.2f,
-                            cap = StrokeCap.Round
-                        )
+                    if (pt2d != null) {
+                        if (!started) {
+                            ringPath.moveTo(pt2d.x, pt2d.y)
+                            started = true
+                        } else {
+                            ringPath.lineTo(pt2d.x, pt2d.y)
+                        }
+                    } else {
+                        started = false
                     }
-                    prev = pt2d
                 }
+                drawPath(
+                    path = ringPath,
+                    color = col,
+                    style = Stroke(width = if (axis == activeAxis) 4.8f else 3.2f, cap = StrokeCap.Round)
+                )
             }
             GizmoTool.SELECT -> Unit
+        }
+    }
+}
+
+private fun DrawScope.drawSculptCursorOverlay(
+    scene: StudioScene,
+    node: SceneNode,
+    renderer: ViewportRenderer,
+    vp: Mat4,
+    width: Float,
+    height: Float,
+    cursorPath: Path
+) {
+    val world = scene.getWorldMatrix(node.id)
+    val mesh = node.mesh ?: return
+    val aabb = mesh.cachedAABB
+    val symX = renderer.sculptSymX
+    val symY = renderer.sculptSymY
+    val symZ = renderer.sculptSymZ
+    val radial = renderer.sculptRadialSymmetry.coerceIn(1, 8)
+
+    // 1. Subtle symmetry guide lines across active mirror planes
+    if (symX || symY || symZ) {
+        val ext = max(max(aabb.max.x - aabb.min.x, aabb.max.y - aabb.min.y), aabb.max.z - aabb.min.z) * 0.68f
+        if (symX) {
+            val a = projectWorldToCanvas(world.transformPoint(Vec3(0f, -ext, 0f)), vp, width, height)
+            val b = projectWorldToCanvas(world.transformPoint(Vec3(0f, ext, 0f)), vp, width, height)
+            if (a != null && b != null) drawLine(Color(0x66FF5252), a, b, strokeWidth = 1.5f)
+        }
+        if (symY) {
+            val a = projectWorldToCanvas(world.transformPoint(Vec3(-ext, 0f, 0f)), vp, width, height)
+            val b = projectWorldToCanvas(world.transformPoint(Vec3(ext, 0f, 0f)), vp, width, height)
+            if (a != null && b != null) drawLine(Color(0x664CAF50), a, b, strokeWidth = 1.5f)
+        }
+        if (symZ) {
+            val a = projectWorldToCanvas(world.transformPoint(Vec3(0f, 0f, -ext)), vp, width, height)
+            val b = projectWorldToCanvas(world.transformPoint(Vec3(0f, 0f, ext)), vp, width, height)
+            if (a != null && b != null) drawLine(Color(0x66448AFF), a, b, strokeWidth = 1.5f)
+        }
+    }
+
+    // 2. Sculpt mask preview dots (subsampled for fast frame times)
+    val mask = mesh.sculptMask
+    if (mask != null && mask.isNotEmpty()) {
+        val vCount = mesh.vertexCount
+        val stride = max(1, vCount / 1400)
+        val verts = mesh.vertices
+        val mvp = (vp * world).m
+        val halfW = width * 0.5f
+        val halfH = height * 0.5f
+        val maxDots = min(vCount, mask.size)
+        var v = 0
+        while (v < maxDots) {
+            val m = mask[v]
+            if (m > 0.08f) {
+                val o = v * 3
+                val vx = verts[o]; val vy = verts[o + 1]; val vz = verts[o + 2]
+                val cw = mvp[3] * vx + mvp[7] * vy + mvp[11] * vz + mvp[15]
+                if (cw > 0.01f) {
+                    val invW = 1f / cw
+                    val nx = (mvp[0] * vx + mvp[4] * vy + mvp[8] * vz + mvp[12]) * invW
+                    val ny = (mvp[1] * vx + mvp[5] * vy + mvp[9] * vz + mvp[13]) * invW
+                    if (nx in -1.1f..1.1f && ny in -1.1f..1.1f) {
+                        drawCircle(
+                            color = Color(0xFF8C52FF).copy(alpha = (m * 0.72f).coerceIn(0.15f, 0.78f)),
+                            radius = 2.6f,
+                            center = Offset((nx + 1f) * halfW, (1f - ny) * halfH)
+                        )
+                    }
+                }
+            }
+            v += stride
+        }
+    }
+
+    // 3. 3D Surface-aligned Brush Cursor Ring + Inner Strength Ring + Symmetry Ghosts
+    val cursor = renderer.sculptCursor?.takeIf { it.nodeId == node.id } ?: return
+    val baseColor = when {
+        renderer.sculptBrush == SculptBrush.MASK -> Color(0xFFB388FF)
+        renderer.sculptBrush == SculptBrush.SMOOTH -> Color(0xFF4ADE80)
+        renderer.sculptInvert -> Color(0xFFFFB020)
+        else -> Color(0xFF38BDF8)
+    }
+
+    val invWorld = world.inverse()
+    val localCenter = invWorld.transformPoint(cursor.worldPos)
+    val localNormal = world.transpose().transformDir(cursor.worldNormal).normalized().let {
+        if (it.lengthSquared() > 1e-6f) it else Vec3.UP
+    }
+    val radius = renderer.sculptRadius.coerceAtLeast(0.02f)
+    val innerRadius = (radius * renderer.sculptStrength.coerceIn(0.08f, 1.0f)).coerceIn(0.01f, radius * 0.92f)
+
+    fun drawRingAtLocal(lc: Vec3, ln: Vec3, r: Float, color: Color, strokeWidth: Float) {
+        val ref = if (abs(ln.y) < 0.92f) Vec3.UP else Vec3.UNIT_X
+        val u = ln.cross(ref).normalized()
+        val v = ln.cross(u).normalized()
+        val segs = 28
+        cursorPath.reset()
+        var started = false
+        for (s in 0..segs) {
+            val a = (2.0 * PI * s / segs).toFloat()
+            val lp = lc + u * (cos(a) * r) + v * (sin(a) * r)
+            val wp = world.transformPoint(lp)
+            val pt = projectWorldToCanvas(wp, vp, width, height)
+            if (pt != null) {
+                if (!started) { cursorPath.moveTo(pt.x, pt.y); started = true }
+                else cursorPath.lineTo(pt.x, pt.y)
+            } else {
+                started = false
+            }
+        }
+        drawPath(path = cursorPath, color = color, style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
+    }
+
+    val xSigns = if (symX) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+    val ySigns = if (symY) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+    val zSigns = if (symZ) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+    for (ri in 0 until radial) {
+        val ang = (2.0 * PI * ri / radial).toFloat()
+        val ca = cos(ang); val sa = sin(ang)
+        val rc = if (ri == 0) localCenter else Vec3(localCenter.x * ca + localCenter.z * sa, localCenter.y, -localCenter.x * sa + localCenter.z * ca)
+        val rn = if (ri == 0) localNormal else Vec3(localNormal.x * ca + localNormal.z * sa, localNormal.y, -localNormal.x * sa + localNormal.z * ca)
+        for (sx in xSigns) for (sy in ySigns) for (sz in zSigns) {
+            val isPrimary = (ri == 0 && sx > 0f && sy > 0f && sz > 0f)
+            val c = Vec3(rc.x * sx, rc.y * sy, rc.z * sz)
+            val n = Vec3(rn.x * sx, rn.y * sy, rn.z * sz)
+            if (isPrimary) {
+                drawRingAtLocal(c, n, radius, baseColor, 2.4f)
+                drawRingAtLocal(c, n, innerRadius, baseColor.copy(alpha = 0.55f), 1.4f)
+                val center2d = projectWorldToCanvas(world.transformPoint(c), vp, width, height)
+                if (center2d != null) {
+                    drawCircle(color = baseColor, radius = 3.2f, center = center2d)
+                }
+            } else {
+                drawRingAtLocal(c, n, radius, baseColor.copy(alpha = 0.42f), 1.5f)
+            }
         }
     }
 }
@@ -1934,4 +2545,5 @@ private fun DrawScope.drawArrowhead(start: Offset, tip: Offset, color: Color, pa
     path.close()
     drawPath(path = path, color = color)
 }
+
 

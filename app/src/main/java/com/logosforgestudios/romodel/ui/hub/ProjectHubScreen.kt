@@ -395,7 +395,6 @@ fun ProjectHubScreen(
                             template = templateName,
                             unitSystem = unitSystem
                         )
-                        ProjectStorage.saveProject(context, scene)
                         scene.metadata.id
                     }
                     refreshTrigger++

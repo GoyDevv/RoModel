@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -108,6 +110,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -144,6 +147,7 @@ import com.logosforgestudios.romodel.engine.scene.SceneNode
 import com.logosforgestudios.romodel.engine.scene.SculptBrush
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
+import com.logosforgestudios.romodel.nativebridge.NativeMeshEngine
 import com.logosforgestudios.romodel.ui.theme.RoModelIcons
 import java.util.Locale
 import kotlin.math.abs
@@ -284,12 +288,13 @@ fun HierarchyExplorerPanel(
     val nodes = state.scene.nodes
     val postProcess = state.scene.postProcess
     val expandedMap = remember { mutableStateMapOf<String, Boolean>() }
+    var expandedVersion by remember { mutableIntStateOf(0) }
     var postProcessExpanded by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var renamingNode by remember { mutableStateOf<SceneNode?>(null) }
     var reparentingNode by remember { mutableStateOf<SceneNode?>(null) }
 
-    val flattened = remember(nodes, expandedMap.toMap(), searchQuery) {
+    val flattened = remember(nodes, expandedVersion, searchQuery) {
         buildHierarchyList(nodes, expandedMap, searchQuery)
     }
 
@@ -344,37 +349,40 @@ fun HierarchyExplorerPanel(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
             // Scrollable Tree: Post-Processing Root -> All Scene Objects indented underneath
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 // ROOT PARENT ROW: Post-Processing
-                PostProcessRootRow(
-                    enabled = postProcess.enabled,
-                    selected = state.postProcessSelected,
-                    expanded = postProcessExpanded,
-                    onToggleExpand = { postProcessExpanded = !postProcessExpanded },
-                    onSelect = { viewModel.selectPostProcess() },
-                    onToggleEnabled = { checked ->
-                        viewModel.updatePostProcess { it.copy(enabled = checked) }
-                    }
-                )
+                item(key = "__post_process_root__") {
+                    PostProcessRootRow(
+                        enabled = postProcess.enabled,
+                        selected = state.postProcessSelected,
+                        expanded = postProcessExpanded,
+                        onToggleExpand = { postProcessExpanded = !postProcessExpanded },
+                        onSelect = { viewModel.selectPostProcess() },
+                        onToggleEnabled = { checked ->
+                            viewModel.updatePostProcess { it.copy(enabled = checked) }
+                        }
+                    )
+                }
 
                 // SCENE OBJECTS INDENTED UNDER POST-PROCESSING
                 if (postProcessExpanded || searchQuery.isNotBlank()) {
                     if (flattened.isEmpty()) {
-                        Text(
-                            text = if (nodes.isEmpty()) "No objects in scene" else "No matches",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
-                        )
+                        item(key = "__empty_placeholder__") {
+                            Text(
+                                text = if (nodes.isEmpty()) "No objects in scene" else "No matches",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
+                            )
+                        }
                     } else {
-                        flattened.forEach { entry ->
+                        items(items = flattened, key = { it.node.id }) { entry ->
                             val node = entry.node
                             val isSelected = node.id == state.selectedNodeId && !state.postProcessSelected
                             val isExpanded = expandedMap[node.id] ?: true
@@ -384,18 +392,22 @@ fun HierarchyExplorerPanel(
                                 hasChildren = entry.hasChildren,
                                 isExpanded = isExpanded,
                                 selected = isSelected,
-                                onToggleExpand = { expandedMap[node.id] = !isExpanded },
+                                onToggleExpand = {
+                                    expandedMap[node.id] = !isExpanded
+                                    expandedVersion++
+                                },
                                 onSelect = { viewModel.selectNode(node.id) },
                                 onToggleVisibility = { viewModel.toggleVisibility(node.id) },
                                 onAddChild = { typeId ->
                                     expandedMap[node.id] = true
+                                    expandedVersion++
                                     viewModel.addChildPrimitive(node.id, typeId)
                                 },
                                 onOpenRename = { renamingNode = node },
                                 onOpenReparent = { reparentingNode = node },
                                 onDuplicate = { viewModel.duplicateNode(node.id) },
                                 onDelete = { viewModel.deleteNode(node.id) },
-                            onShowTooltip = { viewModel.showTooltip(it) }
+                                onShowTooltip = { viewModel.showTooltip(it) }
                             )
                         }
                     }
@@ -1032,16 +1044,36 @@ fun InspectorPanel(
                                 symmetryX = state.sculptSymmetryX,
                                 symmetryY = state.sculptSymmetryY,
                                 symmetryZ = state.sculptSymmetryZ,
+                                radialSymmetry = state.sculptRadialSymmetry,
+                                frontFacesOnly = state.sculptFrontFacesOnly,
+                                autoSmooth = state.sculptAutoSmooth,
+                                dabSpacing = state.sculptDabSpacing,
+                                lockOrbit = state.sculptLockOrbit,
+                                hasMask = state.sculptHasMask,
                                 falloff = state.sculptFalloff,
                                 onSelectBrush = { viewModel.setSculptBrush(it) },
                                 onChangeRadius = { viewModel.setSculptRadius(it) },
                                 onChangeStrength = { viewModel.setSculptStrength(it) },
+                                onChangeAutoSmooth = { viewModel.setSculptAutoSmooth(it) },
+                                onChangeDabSpacing = { viewModel.setSculptDabSpacing(it) },
                                 onToggleInvert = { viewModel.setSculptInvert(it) },
+                                onToggleFrontFacesOnly = { viewModel.setSculptFrontFacesOnly(it) },
+                                onToggleLockOrbit = { viewModel.setSculptLockOrbit(it) },
                                 onToggleSymmetryX = { viewModel.setSculptSymmetry(x = it) },
                                 onToggleSymmetryY = { viewModel.setSculptSymmetry(y = it) },
                                 onToggleSymmetryZ = { viewModel.setSculptSymmetry(z = it) },
+                                onSelectRadialSymmetry = { viewModel.setSculptRadialSymmetry(it) },
                                 onSelectFalloff = { viewModel.setSculptFalloff(it) },
-                                onSubdivideForSculpt = { viewModel.subdivideSelectedForSculpt() }
+                                onClearMask = { viewModel.clearSculptMask() },
+                                onInvertMask = { viewModel.invertSculptMask() },
+                                onSmoothMask = { viewModel.smoothSculptMask() },
+                                onSubdivideForSculpt = { viewModel.subdivideSelectedForSculpt() },
+                                onTaubinSmooth = { viewModel.taubinSmoothSelected() },
+                                onDecimate = { viewModel.decimateSelected(0.5f) },
+                                onSymmetrizeX = { viewModel.symmetrizeSelected() },
+                                onGroundToFloor = { viewModel.groundSelectedToFloor() },
+                                onCenterPivot = { viewModel.centerPivotSelected() },
+                                onNewSculptSphere = { viewModel.addSculptSphere() }
                             )
                         }
                         if (selectedNode != null && selectedNode.type == NodeType.MESH) {
@@ -3376,24 +3408,93 @@ private fun SculptSectionContent(
     symmetryX: Boolean,
     symmetryY: Boolean,
     symmetryZ: Boolean,
+    radialSymmetry: Int,
+    frontFacesOnly: Boolean,
+    autoSmooth: Float,
+    dabSpacing: Float,
+    lockOrbit: Boolean,
+    hasMask: Boolean,
     falloff: SculptFalloff,
     onSelectBrush: (SculptBrush) -> Unit,
     onChangeRadius: (Float) -> Unit,
     onChangeStrength: (Float) -> Unit,
+    onChangeAutoSmooth: (Float) -> Unit,
+    onChangeDabSpacing: (Float) -> Unit,
     onToggleInvert: (Boolean) -> Unit,
+    onToggleFrontFacesOnly: (Boolean) -> Unit,
+    onToggleLockOrbit: (Boolean) -> Unit,
     onToggleSymmetryX: (Boolean) -> Unit,
     onToggleSymmetryY: (Boolean) -> Unit,
     onToggleSymmetryZ: (Boolean) -> Unit,
+    onSelectRadialSymmetry: (Int) -> Unit,
     onSelectFalloff: (SculptFalloff) -> Unit,
-    onSubdivideForSculpt: () -> Unit
+    onClearMask: () -> Unit,
+    onInvertMask: () -> Unit,
+    onSmoothMask: () -> Unit,
+    onSubdivideForSculpt: () -> Unit,
+    onTaubinSmooth: () -> Unit,
+    onDecimate: () -> Unit,
+    onSymmetrizeX: () -> Unit,
+    onGroundToFloor: () -> Unit,
+    onCenterPivot: () -> Unit,
+    onNewSculptSphere: () -> Unit
 ) {
     val mesh = selectedNode?.mesh
+    val nativeLoaded = NativeMeshEngine.isNativeLoaded
+
+    // Engine badge
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (nativeLoaded) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+        },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (nativeLoaded) "Native C++17 BVH" else "Kotlin Fallback",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (nativeLoaded) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                }
+            )
+            if (hasMask) {
+                Text(
+                    text = "MASKED",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+        }
+    }
+
     if (selectedNode == null || mesh == null) {
         Text(
-            text = "Tap any mesh in the viewport or Hierarchy to sculpt. Tip: use Subdivide below to add detail to low-poly shapes.",
+            text = "Tap any mesh in the viewport or Hierarchy to sculpt, or add a high-detail sculpt sphere below.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        FilledTonalButton(
+            onClick = onNewSculptSphere,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+        ) {
+            Text("New Sculpt Sphere", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        }
     } else {
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -3407,12 +3508,14 @@ private fun SculptSectionContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = selectedNode.name,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${mesh.vertexCount} verts • ${mesh.triangleCount} tris",
@@ -3432,17 +3535,8 @@ private fun SculptSectionContent(
     }
 
     CompactChoiceChips(
-        label = "Brushes",
-        options = listOf(
-            SculptBrush.DRAW to "Draw",
-            SculptBrush.CLAY to "Clay",
-            SculptBrush.GRAB to "Grab",
-            SculptBrush.INFLATE to "Inflate",
-            SculptBrush.PINCH to "Pinch",
-            SculptBrush.SMOOTH to "Smooth",
-            SculptBrush.CREASE to "Crease",
-            SculptBrush.FLATTEN to "Flatten"
-        ),
+        label = "Brushes (${SculptBrush.entries.size})",
+        options = SculptBrush.entries.map { it to it.label },
         selectedValue = activeBrush,
         onSelect = onSelectBrush
     )
@@ -3451,7 +3545,7 @@ private fun SculptSectionContent(
         label = "Brush Radius",
         value = brushRadius,
         valueRange = 0.05f..3.5f,
-        valueText = String.format("%.2f m", brushRadius),
+        valueText = String.format(Locale.US, "%.2f m", brushRadius),
         onValueChange = onChangeRadius
     )
     LabeledCompactSlider(
@@ -3461,20 +3555,40 @@ private fun SculptSectionContent(
         valueText = "${(brushStrength * 100).roundToInt()}%",
         onValueChange = onChangeStrength
     )
+    LabeledCompactSlider(
+        label = "Auto-Smooth",
+        value = autoSmooth,
+        valueRange = 0.0f..0.6f,
+        valueText = "${(autoSmooth * 100).roundToInt()}%",
+        onValueChange = onChangeAutoSmooth
+    )
+    LabeledCompactSlider(
+        label = "Dab Spacing",
+        value = dabSpacing,
+        valueRange = 0.06f..0.75f,
+        valueText = "${(dabSpacing * 100).roundToInt()}%",
+        onValueChange = onChangeDabSpacing
+    )
 
     CompactSwitchRow(
         label = "Invert / Subtract (-)",
         checked = invert,
         onCheckedChange = onToggleInvert
     )
+    CompactSwitchRow(
+        label = "Front Faces Only",
+        checked = frontFacesOnly,
+        onCheckedChange = onToggleFrontFacesOnly
+    )
+    CompactSwitchRow(
+        label = "Lock Orbit While Sculpting",
+        checked = lockOrbit,
+        onCheckedChange = onToggleLockOrbit
+    )
 
     CompactChoiceChips(
         label = "Falloff Curve",
-        options = listOf(
-            SculptFalloff.SMOOTH to "Smooth",
-            SculptFalloff.SHARP to "Sharp",
-            SculptFalloff.CONSTANT to "Constant"
-        ),
+        options = SculptFalloff.entries.map { it to it.label },
         selectedValue = falloff,
         onSelect = onSelectFalloff
     )
@@ -3515,6 +3629,123 @@ private fun SculptSectionContent(
                     )
                 }
             }
+        }
+    }
+
+    CompactChoiceChips(
+        label = "Radial Symmetry",
+        options = (1..8).map { it to "${it}x" },
+        selectedValue = radialSymmetry,
+        onSelect = onSelectRadialSymmetry
+    )
+
+    Text(
+        text = "Mask Tools",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        FilledTonalButton(
+            onClick = onClearMask,
+            enabled = hasMask && mesh != null,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(30.dp)
+        ) {
+            Text("Clear", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        }
+        FilledTonalButton(
+            onClick = onInvertMask,
+            enabled = mesh != null,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(30.dp)
+        ) {
+            Text("Invert", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        }
+        FilledTonalButton(
+            onClick = onSmoothMask,
+            enabled = hasMask && mesh != null,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(30.dp)
+        ) {
+            Text("Smooth", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        }
+    }
+
+    Text(
+        text = "Mesh Utilities",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        FilledTonalButton(
+            onClick = onSubdivideForSculpt,
+            enabled = mesh != null,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Text("Subdivide", style = MaterialTheme.typography.labelSmall)
+        }
+        FilledTonalButton(
+            onClick = onTaubinSmooth,
+            enabled = mesh != null,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Text("Taubin Smooth", style = MaterialTheme.typography.labelSmall)
+        }
+        FilledTonalButton(
+            onClick = onDecimate,
+            enabled = mesh != null,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Text("Decimate 50%", style = MaterialTheme.typography.labelSmall)
+        }
+        FilledTonalButton(
+            onClick = onSymmetrizeX,
+            enabled = mesh != null,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Text("Symmetrize X", style = MaterialTheme.typography.labelSmall)
+        }
+        FilledTonalButton(
+            onClick = onGroundToFloor,
+            enabled = mesh != null,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Text("Ground", style = MaterialTheme.typography.labelSmall)
+        }
+        FilledTonalButton(
+            onClick = onCenterPivot,
+            enabled = mesh != null,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Text("Center Pivot", style = MaterialTheme.typography.labelSmall)
+        }
+        FilledTonalButton(
+            onClick = onNewSculptSphere,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Text("New Sculpt Sphere", style = MaterialTheme.typography.labelSmall)
         }
     }
 }

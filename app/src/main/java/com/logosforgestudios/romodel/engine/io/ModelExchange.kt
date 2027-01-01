@@ -52,6 +52,35 @@ object ModelExchange {
     private const val GL_UNSIGNED_INT = 5125
     private const val GL_FLOAT = 5126
 
+    private const val MAX_TEXTURE_CACHE_ENTRIES = 24
+    private val encodedPngCache = object : LinkedHashMap<String, Pair<ByteArray, String>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<ByteArray, String>>?): Boolean =
+            size > MAX_TEXTURE_CACHE_ENTRIES
+    }
+    private val packedMrCache = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
+            size > MAX_TEXTURE_CACHE_ENTRIES
+    }
+
+    fun clearTextureCache() {
+        synchronized(encodedPngCache) { encodedPngCache.clear() }
+        synchronized(packedMrCache) { packedMrCache.clear() }
+    }
+
+    private fun splitWhitespace(line: String, out: ArrayList<String>): ArrayList<String> {
+        out.clear()
+        val len = line.length
+        var i = 0
+        while (i < len) {
+            while (i < len && line[i] <= ' ') i++
+            if (i >= len) break
+            val start = i
+            while (i < len && line[i] > ' ') i++
+            out.add(line.substring(start, i))
+        }
+        return out
+    }
+
     // =========================================================================
     // Wavefront OBJ (+ MTL) Import / Export
     // =========================================================================
@@ -72,15 +101,14 @@ object ModelExchange {
         val outIndices = ArrayList<Int>(1024)
 
         val vertexCache = HashMap<Long, Int>(512)
+        val tokens = ArrayList<String>(16)
         var anyNormalProvided = false
 
         val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
         reader.forEachLine { rawLine ->
             val commentIdx = rawLine.indexOf('#')
-            val line = (if (commentIdx >= 0) rawLine.substring(0, commentIdx) else rawLine).trim()
-            if (line.isEmpty()) return@forEachLine
-
-            val tokens = line.split(Regex("\\s+"))
+            val line = if (commentIdx >= 0) rawLine.substring(0, commentIdx) else rawLine
+            splitWhitespace(line, tokens)
             if (tokens.isEmpty()) return@forEachLine
 
             when (tokens[0]) {
@@ -483,7 +511,9 @@ object ModelExchange {
 
         fun loadImagePngBytes(uriStr: String?, maxDim: Int = 1024): Pair<ByteArray, String>? {
             if (uriStr.isNullOrBlank() || context == null) return null
-            return runCatching {
+            val cacheKey = "$uriStr|$maxDim"
+            synchronized(encodedPngCache) { encodedPngCache[cacheKey] }?.let { return it }
+            val encoded = runCatching {
                 val uri = Uri.parse(uriStr)
                 val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: return@runCatching null
@@ -507,7 +537,9 @@ object ModelExchange {
                 scaled.compress(Bitmap.CompressFormat.PNG, 92, baos)
                 scaled.recycle()
                 baos.toByteArray() to "image/png"
-            }.getOrNull()
+            }.getOrNull() ?: return null
+            synchronized(encodedPngCache) { encodedPngCache[cacheKey] = encoded }
+            return encoded
         }
 
         fun embedTextureFromUri(uriStr: String?): Int? {
@@ -534,11 +566,21 @@ object ModelExchange {
             if (context == null) return null
             val key = "MR|${roughUri.orEmpty()}|${metalUri.orEmpty()}|$baseRough|$baseMetal"
             textureCache[key]?.let { return it }
-            val packedBytes = runCatching {
-                fun decodeBmp(uriStr: String?): Bitmap? {
+            val cached = synchronized(packedMrCache) { packedMrCache[key] }
+            val packedBytes = cached ?: runCatching {
+                fun decodeBmp(uriStr: String?, maxDim: Int = 1024): Bitmap? {
                     if (uriStr.isNullOrBlank()) return null
                     val raw = context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() } ?: return null
-                    val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                    var sample = 1
+                    while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
                     return BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
                 }
                 val rBmp = decodeBmp(roughUri)
@@ -565,6 +607,9 @@ object ModelExchange {
                 outBmp.recycle()
                 baos.toByteArray()
             }.getOrNull() ?: return null
+            if (cached == null) {
+                synchronized(packedMrCache) { packedMrCache[key] = packedBytes }
+            }
             val bvIdx = appendBufferView(packedBytes, null)
             val imgIdx = imagesJson.length()
             imagesJson.put(JSONObject().apply {
@@ -1285,11 +1330,12 @@ object ModelExchange {
         val triVerts = ArrayList<Vec3>(3)
         var currentNormal = Vec3.UP
 
+        val parts = ArrayList<String>(8)
         text.lineSequence().forEach { rawLine ->
             val line = rawLine.trim()
             when {
                 line.startsWith("facet normal", ignoreCase = true) -> {
-                    val parts = line.split(Regex("\\s+"))
+                    splitWhitespace(line, parts)
                     if (parts.size >= 5) {
                         currentNormal = Vec3(
                             parts[2].toFloatOrNull() ?: 0f,
@@ -1300,7 +1346,7 @@ object ModelExchange {
                     triVerts.clear()
                 }
                 line.startsWith("vertex", ignoreCase = true) -> {
-                    val parts = line.split(Regex("\\s+"))
+                    splitWhitespace(line, parts)
                     if (parts.size >= 4) {
                         triVerts.add(
                             Vec3(
@@ -1585,8 +1631,27 @@ object ModelExchange {
 
     private fun fmt(v: Float): String {
         val safe = if (v.isFinite()) v else 0f
-        return String.format(Locale.US, "%.6f", safe).trimEnd('0').trimEnd('.')
-            .ifEmpty { "0" }
+        if (abs(safe) >= 1_000_000f) {
+            return String.format(Locale.US, "%.6f", safe).trimEnd('0').trimEnd('.').ifEmpty { "0" }
+        }
+        val neg = safe < 0f
+        val scaled = kotlin.math.round(abs(safe).toDouble() * 1_000_000.0).toLong()
+        if (scaled == 0L) return "0"
+        val intPart = scaled / 1_000_000L
+        var fracPart = scaled % 1_000_000L
+        if (fracPart == 0L) return if (neg) "-$intPart" else intPart.toString()
+        var digits = 6
+        while (digits > 1 && fracPart % 10L == 0L) {
+            fracPart /= 10L
+            digits--
+        }
+        val fracStr = fracPart.toString()
+        val sb = StringBuilder(if (neg) 16 else 15)
+        if (neg) sb.append('-')
+        sb.append(intPart).append('.')
+        for (z in 0 until (digits - fracStr.length)) sb.append('0')
+        sb.append(fracStr)
+        return sb.toString()
     }
 
     private fun ensureParentDir(file: File) {

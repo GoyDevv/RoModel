@@ -10,6 +10,11 @@ import com.logosforgestudios.romodel.engine.scene.AnimationClip
 import com.logosforgestudios.romodel.engine.scene.AnimationTrack
 import com.logosforgestudios.romodel.engine.scene.BoneData
 import com.logosforgestudios.romodel.engine.scene.EasingType
+import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
+import com.logosforgestudios.romodel.engine.scene.FilamentAoType
+import com.logosforgestudios.romodel.engine.scene.FilamentBloomBlendMode
+import com.logosforgestudios.romodel.engine.scene.FilamentQuality
+import com.logosforgestudios.romodel.engine.scene.FilamentShadowType
 import com.logosforgestudios.romodel.engine.scene.Keyframe
 import com.logosforgestudios.romodel.engine.scene.LightData
 import com.logosforgestudios.romodel.engine.scene.LightKind
@@ -17,12 +22,14 @@ import com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode
 import com.logosforgestudios.romodel.engine.scene.MaterialData
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.NodeType
+import com.logosforgestudios.romodel.engine.scene.PostProcessSettings
 import com.logosforgestudios.romodel.engine.scene.ProjectMetadata
 import com.logosforgestudios.romodel.engine.scene.SceneNode
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ThemePreset
+import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
 import com.logosforgestudios.romodel.engine.scene.Transform
 import com.logosforgestudios.romodel.engine.scene.UnitSystem
 import com.logosforgestudios.romodel.engine.scene.VertexWeight
@@ -784,6 +791,7 @@ object ProjectStorage {
         put("activeClipId", scene.activeClipId ?: JSONObject.NULL)
         put("ambientColor", floatArrayToJson(scene.ambientColor))
         put("backgroundColor", floatArrayToJson(scene.backgroundColor))
+        put("postProcess", serializePostProcess(scene.postProcess))
         put("nodes", JSONArray().apply {
             for (node in scene.nodes) {
                 put(serializeNode(node))
@@ -822,6 +830,7 @@ object ProjectStorage {
         val activeClipId = if (root.isNull("activeClipId")) null else root.optString("activeClipId", null)
         val ambientColor = jsonToFloatArray(root.optJSONArray("ambientColor"), floatArrayOf(0.18f, 0.20f, 0.24f))
         val backgroundColor = jsonToFloatArray(root.optJSONArray("backgroundColor"), floatArrayOf(0.11f, 0.12f, 0.15f))
+        val postProcess = root.optJSONObject("postProcess")?.let { deserializePostProcess(it) } ?: PostProcessSettings()
 
         return StudioScene(
             metadata = metadata,
@@ -829,7 +838,199 @@ object ProjectStorage {
             clips = clips,
             activeClipId = activeClipId,
             ambientColor = ambientColor,
-            backgroundColor = backgroundColor
+            backgroundColor = backgroundColor,
+            postProcess = postProcess
+        )
+    }
+
+    private fun serializePostProcess(pp: PostProcessSettings): JSONObject = JSONObject().apply {
+        put("enabled", pp.enabled)
+        put("ambientIntensity", pp.ambientIntensity.toDouble())
+        put("environmentPreset", pp.environmentPreset.name)
+        put("showSkybox", pp.showSkybox)
+        put("toneMapping", pp.toneMapping.name)
+        put("colorGradingQuality", pp.colorGradingQuality.name)
+        put("exposure", pp.exposure.toDouble())
+        put("contrast", pp.contrast.toDouble())
+        put("saturation", pp.saturation.toDouble())
+        put("vibrance", pp.vibrance.toDouble())
+        put("temperature", pp.temperature.toDouble())
+        put("tint", pp.tint.toDouble())
+        put("nightAdaptation", pp.nightAdaptation.toDouble())
+        put("luminanceScaling", pp.luminanceScaling)
+        put("gamutMapping", pp.gamutMapping)
+        put("bloomEnabled", pp.bloomEnabled)
+        put("bloomStrength", pp.bloomStrength.toDouble())
+        put("bloomThreshold", pp.bloomThreshold)
+        put("bloomHighlight", pp.bloomHighlight.toDouble())
+        put("bloomLevels", pp.bloomLevels)
+        put("bloomResolution", pp.bloomResolution)
+        put("bloomQuality", pp.bloomQuality.name)
+        put("bloomBlendMode", pp.bloomBlendMode.name)
+        put("bloomLensFlare", pp.bloomLensFlare)
+        put("bloomStarburst", pp.bloomStarburst)
+        put("bloomChromaticAberration", pp.bloomChromaticAberration.toDouble())
+        put("bloomGhostCount", pp.bloomGhostCount)
+        put("bloomHaloRadius", pp.bloomHaloRadius.toDouble())
+        put("bloomHaloThickness", pp.bloomHaloThickness.toDouble())
+        put("ssaoEnabled", pp.ssaoEnabled)
+        put("aoType", pp.aoType.name)
+        put("ssaoQuality", pp.ssaoQuality.name)
+        put("ssaoLowPassFilter", pp.ssaoLowPassFilter.name)
+        put("ssaoUpsampling", pp.ssaoUpsampling.name)
+        put("ssaoRadius", pp.ssaoRadius.toDouble())
+        put("ssaoIntensity", pp.ssaoIntensity.toDouble())
+        put("ssaoPower", pp.ssaoPower.toDouble())
+        put("ssaoBias", pp.ssaoBias.toDouble())
+        put("ssaoBilateralThreshold", pp.ssaoBilateralThreshold.toDouble())
+        put("ssaoMinHorizonAngleRad", pp.ssaoMinHorizonAngleRad.toDouble())
+        put("ssaoResolution", pp.ssaoResolution.toDouble())
+        put("ssaoBentNormals", pp.ssaoBentNormals)
+        put("ssctEnabled", pp.ssctEnabled)
+        put("ssctIntensity", pp.ssctIntensity.toDouble())
+        put("dofEnabled", pp.dofEnabled)
+        put("dofCocScale", pp.dofCocScale.toDouble())
+        put("dofMaxApertureDiameter", pp.dofMaxApertureDiameter.toDouble())
+        put("dofNativeResolution", pp.dofNativeResolution)
+        put("ssrEnabled", pp.ssrEnabled)
+        put("ssrThickness", pp.ssrThickness.toDouble())
+        put("ssrBias", pp.ssrBias.toDouble())
+        put("ssrMaxDistance", pp.ssrMaxDistance.toDouble())
+        put("ssrStride", pp.ssrStride.toDouble())
+        put("screenSpaceRefraction", pp.screenSpaceRefraction)
+        put("shadowingEnabled", pp.shadowingEnabled)
+        put("shadowType", pp.shadowType.name)
+        put("softShadowPenumbraScale", pp.softShadowPenumbraScale.toDouble())
+        put("softShadowPenumbraRatioScale", pp.softShadowPenumbraRatioScale.toDouble())
+        put("vsmLightBleedReduction", pp.vsmLightBleedReduction.toDouble())
+        put("vsmAnisotropy", pp.vsmAnisotropy)
+        put("vsmMipmapping", pp.vsmMipmapping)
+        put("vsmHighPrecision", pp.vsmHighPrecision)
+        put("vignetteEnabled", pp.vignetteEnabled)
+        put("vignetteStrength", pp.vignetteStrength.toDouble())
+        put("vignetteMidPoint", pp.vignetteMidPoint.toDouble())
+        put("vignetteRoundness", pp.vignetteRoundness.toDouble())
+        put("vignetteFeather", pp.vignetteFeather.toDouble())
+        put("fogEnabled", pp.fogEnabled)
+        put("fogDensity", pp.fogDensity.toDouble())
+        put("fogDistance", pp.fogDistance.toDouble())
+        put("fogCutOffDistance", pp.fogCutOffDistance.toDouble())
+        put("fogHeight", pp.fogHeight.toDouble())
+        put("fogHeightFalloff", pp.fogHeightFalloff.toDouble())
+        put("fogMaxOpacity", pp.fogMaxOpacity.toDouble())
+        put("fogColorFromIbl", pp.fogColorFromIbl)
+        put("fogInScatteringStart", pp.fogInScatteringStart.toDouble())
+        put("fogInScatteringSize", pp.fogInScatteringSize.toDouble())
+        put("fogColor", floatArrayToJson(pp.fogColor))
+        put("fxaaEnabled", pp.fxaaEnabled)
+        put("msaaEnabled", pp.msaaEnabled)
+        put("msaaSampleCount", pp.msaaSampleCount)
+        put("msaaCustomResolve", pp.msaaCustomResolve)
+        put("taaEnabled", pp.taaEnabled)
+        put("taaFeedback", pp.taaFeedback.toDouble())
+        put("taaSharpness", pp.taaSharpness.toDouble())
+        put("taaPreventFlickering", pp.taaPreventFlickering)
+        put("taaHistoryReprojection", pp.taaHistoryReprojection)
+        put("ditheringEnabled", pp.ditheringEnabled)
+        put("guardBandEnabled", pp.guardBandEnabled)
+        put("frustumCullingEnabled", pp.frustumCullingEnabled)
+        put("hdrQuality", pp.hdrQuality.name)
+    }
+
+    private fun deserializePostProcess(obj: JSONObject): PostProcessSettings {
+        val d = PostProcessSettings()
+        return PostProcessSettings(
+            enabled = obj.optBoolean("enabled", d.enabled),
+            ambientIntensity = obj.optDouble("ambientIntensity", d.ambientIntensity.toDouble()).toFloat(),
+            environmentPreset = parseEnum(obj.optString("environmentPreset", null), d.environmentPreset),
+            showSkybox = obj.optBoolean("showSkybox", d.showSkybox),
+            toneMapping = parseEnum(obj.optString("toneMapping", null), d.toneMapping),
+            colorGradingQuality = parseEnum(obj.optString("colorGradingQuality", null), d.colorGradingQuality),
+            exposure = obj.optDouble("exposure", d.exposure.toDouble()).toFloat(),
+            contrast = obj.optDouble("contrast", d.contrast.toDouble()).toFloat(),
+            saturation = obj.optDouble("saturation", d.saturation.toDouble()).toFloat(),
+            vibrance = obj.optDouble("vibrance", d.vibrance.toDouble()).toFloat(),
+            temperature = obj.optDouble("temperature", d.temperature.toDouble()).toFloat(),
+            tint = obj.optDouble("tint", d.tint.toDouble()).toFloat(),
+            nightAdaptation = obj.optDouble("nightAdaptation", d.nightAdaptation.toDouble()).toFloat(),
+            luminanceScaling = obj.optBoolean("luminanceScaling", d.luminanceScaling),
+            gamutMapping = obj.optBoolean("gamutMapping", d.gamutMapping),
+            bloomEnabled = obj.optBoolean("bloomEnabled", d.bloomEnabled),
+            bloomStrength = obj.optDouble("bloomStrength", d.bloomStrength.toDouble()).toFloat(),
+            bloomThreshold = obj.optBoolean("bloomThreshold", d.bloomThreshold),
+            bloomHighlight = obj.optDouble("bloomHighlight", d.bloomHighlight.toDouble()).toFloat(),
+            bloomLevels = obj.optInt("bloomLevels", d.bloomLevels),
+            bloomResolution = obj.optInt("bloomResolution", d.bloomResolution),
+            bloomQuality = parseEnum(obj.optString("bloomQuality", null), d.bloomQuality),
+            bloomBlendMode = parseEnum(obj.optString("bloomBlendMode", null), d.bloomBlendMode),
+            bloomLensFlare = obj.optBoolean("bloomLensFlare", d.bloomLensFlare),
+            bloomStarburst = obj.optBoolean("bloomStarburst", d.bloomStarburst),
+            bloomChromaticAberration = obj.optDouble("bloomChromaticAberration", d.bloomChromaticAberration.toDouble()).toFloat(),
+            bloomGhostCount = obj.optInt("bloomGhostCount", d.bloomGhostCount),
+            bloomHaloRadius = obj.optDouble("bloomHaloRadius", d.bloomHaloRadius.toDouble()).toFloat(),
+            bloomHaloThickness = obj.optDouble("bloomHaloThickness", d.bloomHaloThickness.toDouble()).toFloat(),
+            ssaoEnabled = obj.optBoolean("ssaoEnabled", d.ssaoEnabled),
+            aoType = parseEnum(obj.optString("aoType", null), d.aoType),
+            ssaoQuality = parseEnum(obj.optString("ssaoQuality", null), d.ssaoQuality),
+            ssaoLowPassFilter = parseEnum(obj.optString("ssaoLowPassFilter", null), d.ssaoLowPassFilter),
+            ssaoUpsampling = parseEnum(obj.optString("ssaoUpsampling", null), d.ssaoUpsampling),
+            ssaoRadius = obj.optDouble("ssaoRadius", d.ssaoRadius.toDouble()).toFloat(),
+            ssaoIntensity = obj.optDouble("ssaoIntensity", d.ssaoIntensity.toDouble()).toFloat(),
+            ssaoPower = obj.optDouble("ssaoPower", d.ssaoPower.toDouble()).toFloat(),
+            ssaoBias = obj.optDouble("ssaoBias", d.ssaoBias.toDouble()).toFloat(),
+            ssaoBilateralThreshold = obj.optDouble("ssaoBilateralThreshold", d.ssaoBilateralThreshold.toDouble()).toFloat(),
+            ssaoMinHorizonAngleRad = obj.optDouble("ssaoMinHorizonAngleRad", d.ssaoMinHorizonAngleRad.toDouble()).toFloat(),
+            ssaoResolution = obj.optDouble("ssaoResolution", d.ssaoResolution.toDouble()).toFloat(),
+            ssaoBentNormals = obj.optBoolean("ssaoBentNormals", d.ssaoBentNormals),
+            ssctEnabled = obj.optBoolean("ssctEnabled", d.ssctEnabled),
+            ssctIntensity = obj.optDouble("ssctIntensity", d.ssctIntensity.toDouble()).toFloat(),
+            dofEnabled = obj.optBoolean("dofEnabled", d.dofEnabled),
+            dofCocScale = obj.optDouble("dofCocScale", d.dofCocScale.toDouble()).toFloat(),
+            dofMaxApertureDiameter = obj.optDouble("dofMaxApertureDiameter", d.dofMaxApertureDiameter.toDouble()).toFloat(),
+            dofNativeResolution = obj.optBoolean("dofNativeResolution", d.dofNativeResolution),
+            ssrEnabled = obj.optBoolean("ssrEnabled", d.ssrEnabled),
+            ssrThickness = obj.optDouble("ssrThickness", d.ssrThickness.toDouble()).toFloat(),
+            ssrBias = obj.optDouble("ssrBias", d.ssrBias.toDouble()).toFloat(),
+            ssrMaxDistance = obj.optDouble("ssrMaxDistance", d.ssrMaxDistance.toDouble()).toFloat(),
+            ssrStride = obj.optDouble("ssrStride", d.ssrStride.toDouble()).toFloat(),
+            screenSpaceRefraction = obj.optBoolean("screenSpaceRefraction", d.screenSpaceRefraction),
+            shadowingEnabled = obj.optBoolean("shadowingEnabled", d.shadowingEnabled),
+            shadowType = parseEnum(obj.optString("shadowType", null), d.shadowType),
+            softShadowPenumbraScale = obj.optDouble("softShadowPenumbraScale", d.softShadowPenumbraScale.toDouble()).toFloat(),
+            softShadowPenumbraRatioScale = obj.optDouble("softShadowPenumbraRatioScale", d.softShadowPenumbraRatioScale.toDouble()).toFloat(),
+            vsmLightBleedReduction = obj.optDouble("vsmLightBleedReduction", d.vsmLightBleedReduction.toDouble()).toFloat(),
+            vsmAnisotropy = obj.optInt("vsmAnisotropy", d.vsmAnisotropy),
+            vsmMipmapping = obj.optBoolean("vsmMipmapping", d.vsmMipmapping),
+            vsmHighPrecision = obj.optBoolean("vsmHighPrecision", d.vsmHighPrecision),
+            vignetteEnabled = obj.optBoolean("vignetteEnabled", d.vignetteEnabled),
+            vignetteStrength = obj.optDouble("vignetteStrength", d.vignetteStrength.toDouble()).toFloat(),
+            vignetteMidPoint = obj.optDouble("vignetteMidPoint", d.vignetteMidPoint.toDouble()).toFloat(),
+            vignetteRoundness = obj.optDouble("vignetteRoundness", d.vignetteRoundness.toDouble()).toFloat(),
+            vignetteFeather = obj.optDouble("vignetteFeather", d.vignetteFeather.toDouble()).toFloat(),
+            fogEnabled = obj.optBoolean("fogEnabled", d.fogEnabled),
+            fogDensity = obj.optDouble("fogDensity", d.fogDensity.toDouble()).toFloat(),
+            fogDistance = obj.optDouble("fogDistance", d.fogDistance.toDouble()).toFloat(),
+            fogCutOffDistance = obj.optDouble("fogCutOffDistance", d.fogCutOffDistance.toDouble()).toFloat(),
+            fogHeight = obj.optDouble("fogHeight", d.fogHeight.toDouble()).toFloat(),
+            fogHeightFalloff = obj.optDouble("fogHeightFalloff", d.fogHeightFalloff.toDouble()).toFloat(),
+            fogMaxOpacity = obj.optDouble("fogMaxOpacity", d.fogMaxOpacity.toDouble()).toFloat(),
+            fogColorFromIbl = obj.optBoolean("fogColorFromIbl", d.fogColorFromIbl),
+            fogInScatteringStart = obj.optDouble("fogInScatteringStart", d.fogInScatteringStart.toDouble()).toFloat(),
+            fogInScatteringSize = obj.optDouble("fogInScatteringSize", d.fogInScatteringSize.toDouble()).toFloat(),
+            fogColor = jsonToFloatArray(obj.optJSONArray("fogColor"), d.fogColor),
+            fxaaEnabled = obj.optBoolean("fxaaEnabled", d.fxaaEnabled),
+            msaaEnabled = obj.optBoolean("msaaEnabled", d.msaaEnabled),
+            msaaSampleCount = obj.optInt("msaaSampleCount", d.msaaSampleCount),
+            msaaCustomResolve = obj.optBoolean("msaaCustomResolve", d.msaaCustomResolve),
+            taaEnabled = obj.optBoolean("taaEnabled", d.taaEnabled),
+            taaFeedback = obj.optDouble("taaFeedback", d.taaFeedback.toDouble()).toFloat(),
+            taaSharpness = obj.optDouble("taaSharpness", d.taaSharpness.toDouble()).toFloat(),
+            taaPreventFlickering = obj.optBoolean("taaPreventFlickering", d.taaPreventFlickering),
+            taaHistoryReprojection = obj.optBoolean("taaHistoryReprojection", d.taaHistoryReprojection),
+            ditheringEnabled = obj.optBoolean("ditheringEnabled", d.ditheringEnabled),
+            guardBandEnabled = obj.optBoolean("guardBandEnabled", d.guardBandEnabled),
+            frustumCullingEnabled = obj.optBoolean("frustumCullingEnabled", d.frustumCullingEnabled),
+            hdrQuality = parseEnum(obj.optString("hdrQuality", null), d.hdrQuality)
         )
     }
 
@@ -988,6 +1189,10 @@ object ProjectStorage {
         if (mesh.vertexColors != null) {
             put("vertexColors", floatArrayToJson(mesh.vertexColors))
         }
+        val mask = mesh.sculptMask
+        if (mask != null && mask.any { it > 1e-4f }) {
+            put("sculptMask", floatArrayToJson(mask))
+        }
         if (mesh.weights.isNotEmpty()) {
             put("weights", JSONObject().apply {
                 for ((vertIdx, list) in mesh.weights) {
@@ -1011,6 +1216,8 @@ object ProjectStorage {
         val uvs = jsonToFloatArray(obj.optJSONArray("uvs"), FloatArray(expectedUvSize))
         val indices = jsonToIntArray(obj.optJSONArray("indices"))
         val vertexColors = obj.optJSONArray("vertexColors")?.let { jsonToFloatArray(it, FloatArray(0)) }
+        val sculptMask = obj.optJSONArray("sculptMask")?.let { jsonToFloatArray(it, FloatArray(0)) }
+            ?.takeIf { it.size == vertices.size / 3 }
 
         val weightsMap = LinkedHashMap<Int, List<VertexWeight>>()
         val weightsObj = obj.optJSONObject("weights")
@@ -1041,7 +1248,8 @@ object ProjectStorage {
             uvs = uvs,
             indices = indices,
             vertexColors = vertexColors,
-            weights = weightsMap
+            weights = weightsMap,
+            sculptMask = sculptMask
         )
     }
 

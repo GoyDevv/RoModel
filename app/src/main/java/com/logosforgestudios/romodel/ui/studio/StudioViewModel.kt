@@ -35,6 +35,7 @@ import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
 import com.logosforgestudios.romodel.engine.scene.Transform
 import com.logosforgestudios.romodel.engine.undo.UndoManager
+import com.logosforgestudios.romodel.nativebridge.NativeMeshEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -52,6 +53,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 enum class InspectorTab(val label: String) {
@@ -70,12 +72,18 @@ data class StudioUiState(
     val interactionMode: InteractionMode = InteractionMode.OBJECT,
     val gizmoTool: GizmoTool = GizmoTool.MOVE,
     val sculptBrush: SculptBrush = SculptBrush.DRAW,
-    val sculptRadius: Float = 0.65f,
-    val sculptStrength: Float = 0.28f,
+    val sculptRadius: Float = 0.45f,
+    val sculptStrength: Float = 0.35f,
     val sculptInvert: Boolean = false,
     val sculptSymmetryX: Boolean = false,
     val sculptSymmetryY: Boolean = false,
     val sculptSymmetryZ: Boolean = false,
+    val sculptRadialSymmetry: Int = 1,
+    val sculptFrontFacesOnly: Boolean = false,
+    val sculptAutoSmooth: Float = 0.08f,
+    val sculptDabSpacing: Float = 0.22f,
+    val sculptLockOrbit: Boolean = false,
+    val sculptHasMask: Boolean = false,
     val sculptFalloff: SculptFalloff = SculptFalloff.SMOOTH,
     val activeTab: InspectorTab = InspectorTab.OUTLINER,
     val inspectorExpanded: Boolean = true,
@@ -118,10 +126,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val undoManager = UndoManager()
     private var playbackJob: Job? = null
+    private var autosaveJob: Job? = null
+    private var activeAutosaveIntervalSec: Int = 0
     private var gizmoDragUndoCaptured = false
+    private var gizmoDragStartTransform: Transform? = null
+    private var gizmoDragAccumulated = 0f
     private var sculptStrokeUndoCaptured = false
-    private var lastSculptLocalHit: Vec3? = null
+    private var sculptLastDabLocal: Vec3? = null
+    private var sculptStrokeLocalNormal: Vec3 = Vec3.UP
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
+
+    // Persistent native C++17 BVH & 14-brush sculpt session
+    @Volatile
+    var sculptSessionHandle: Long = 0L
+        private set
+    @Volatile
+    var sculptSessionNodeId: String? = null
+        private set
+    private var sculptSessionMeshRevision: Int = -1
+    private var sculptSessionVertLen: Int = 0
+    private var sculptSessionIdxLen: Int = 0
 
     private val initialScene: StudioScene = createStarterScene()
     private val _uiState = MutableStateFlow(
@@ -136,7 +160,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     /** Optional hook registered by the active viewport to frame the camera on demand. */
     var onFrameCameraRequest: (() -> Unit)? = null
 
-    /** Optional hook registered by the active viewport to capture a GLES3 framebuffer PNG. */
+    /** Optional hook registered by the active viewport to capture a viewport PNG. */
     var onRenderViewportRequest: (((Bitmap) -> Unit) -> Unit)? = null
 
     // -------------------------------------------------------------------------
@@ -145,7 +169,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadProject(projectId: String) {
         stopPlayback()
+        destroySculptSession()
         gizmoDragUndoCaptured = false
+        gizmoDragStartTransform = null
+        gizmoDragAccumulated = 0f
         sculptStrokeUndoCaptured = false
         undoManager.clear()
 
@@ -167,6 +194,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 state.copy(
                     scene = resolvedScene,
                     selectedNodeId = firstSelectable,
+                    sculptHasMask = firstSelectable?.let { id ->
+                        resolvedScene.findNode(id)?.mesh?.sculptMask?.any { it > 0.01f } == true
+                    } ?: false,
                     currentFrame = 0f,
                     isPlaying = false,
                     fps = clipFps,
@@ -217,10 +247,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectNode(id: String?) {
         gizmoDragUndoCaptured = false
+        gizmoDragStartTransform = null
+        gizmoDragAccumulated = 0f
         sculptStrokeUndoCaptured = false
         _uiState.update { state ->
-            val validId = id?.takeIf { targetId -> state.scene.findNode(targetId) != null }
-            state.copy(selectedNodeId = validId, postProcessSelected = false)
+            val validNode = id?.let { targetId -> state.scene.findNode(targetId) }
+            state.copy(
+                selectedNodeId = validNode?.id,
+                postProcessSelected = false,
+                sculptHasMask = validNode?.mesh?.sculptMask?.any { it > 0.01f } == true
+            )
         }
     }
 
@@ -459,6 +495,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             "icosphere" -> listOf(
                 createMeshNode(scene, "IcoSphere", PrimitiveGenerator.createIcoSphere(), parentId = validParentId)
+            )
+            "sculptsphere", "sculpt" -> listOf(
+                createMeshNode(
+                    scene = scene,
+                    baseName = "SculptSphere",
+                    mesh = PrimitiveGenerator.createSculptSphere(),
+                    material = MaterialData(
+                        name = "SculptClay",
+                        baseColor = floatArrayOf(0.82f, 0.72f, 0.66f, 1.0f),
+                        metallic = 0.0f,
+                        roughness = 0.62f
+                    ),
+                    parentId = validParentId
+                )
             )
             "cylinder" -> listOf(
                 createMeshNode(scene, "Cylinder", PrimitiveGenerator.createCylinder(), parentId = validParentId)
@@ -744,19 +794,46 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (target.locked || state.gizmoTool == GizmoTool.SELECT) return
 
         val shouldPushUndo = !gizmoDragUndoCaptured
-        gizmoDragUndoCaptured = true
+        if (shouldPushUndo) {
+            gizmoDragUndoCaptured = true
+            gizmoDragStartTransform = target.transform.deepCopy()
+            gizmoDragAccumulated = 0f
+        }
 
         val current = target.transform
+        val base = gizmoDragStartTransform ?: current
         val nextTransform = when (state.gizmoTool) {
             GizmoTool.MOVE -> {
                 val step = delta.coerceIn(-0.4f, 0.4f)
-                val offset = axisVector(axis) * step
-                current.copy(position = current.position + offset)
+                gizmoDragAccumulated += step
+                if (state.snapToGrid && state.gridStep > 0.01f) {
+                    val g = state.gridStep
+                    val raw = base.position + axisVector(axis) * gizmoDragAccumulated
+                    val snapped = when (axis) {
+                        0 -> Vec3((raw.x / g).roundToInt() * g, base.position.y, base.position.z)
+                        1 -> Vec3(base.position.x, (raw.y / g).roundToInt() * g, base.position.z)
+                        else -> Vec3(base.position.x, base.position.y, (raw.z / g).roundToInt() * g)
+                    }
+                    current.copy(position = snapped)
+                } else {
+                    current.copy(position = current.position + axisVector(axis) * step)
+                }
             }
             GizmoTool.ROTATE -> {
                 val angleDelta = delta.coerceIn(-12f, 12f)
-                val rotOffset = axisVector(axis) * angleDelta
-                current.copy(rotationDeg = current.rotationDeg + rotOffset)
+                gizmoDragAccumulated += angleDelta
+                if (state.snapToGrid && state.angleSnapDeg > 0.1f) {
+                    val a = state.angleSnapDeg
+                    val raw = base.rotationDeg + axisVector(axis) * gizmoDragAccumulated
+                    val snapped = when (axis) {
+                        0 -> Vec3((raw.x / a).roundToInt() * a, base.rotationDeg.y, base.rotationDeg.z)
+                        1 -> Vec3(base.rotationDeg.x, (raw.y / a).roundToInt() * a, base.rotationDeg.z)
+                        else -> Vec3(base.rotationDeg.x, base.rotationDeg.y, (raw.z / a).roundToInt() * a)
+                    }
+                    current.copy(rotationDeg = snapped)
+                } else {
+                    current.copy(rotationDeg = current.rotationDeg + axisVector(axis) * angleDelta)
+                }
             }
             GizmoTool.SCALE -> {
                 val factor = (1f + delta * 0.25f).coerceIn(0.85f, 1.15f)
@@ -785,6 +862,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun commitGizmoDrag() {
         gizmoDragUndoCaptured = false
+        gizmoDragStartTransform = null
+        gizmoDragAccumulated = 0f
     }
 
     // -------------------------------------------------------------------------
@@ -801,7 +880,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val updatedMaterial = transform(target.material.deepCopy())
-        mutateScene(undoLabel = "Edit Material") { scene ->
+        undoManager.pushCoalescedSnapshot("Edit Material", state.scene, "mat:$selectedId")
+        mutateScene(undoLabel = null) { scene ->
             val updatedNodes = scene.nodes.map { node ->
                 if (node.id == selectedId) node.copy(material = updatedMaterial) else node
             }
@@ -829,7 +909,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         val baseLight = target.light?.deepCopy() ?: LightData()
         val updatedLight = transform(baseLight)
-        mutateScene(undoLabel = "Edit Light ${target.name}") { scene ->
+        undoManager.pushCoalescedSnapshot("Edit Light ${target.name}", state.scene, "light:$selectedId")
+        mutateScene(undoLabel = null) { scene ->
             val updatedNodes = scene.nodes.map { node ->
                 if (node.id == selectedId) node.copy(light = updatedLight) else node
             }
@@ -838,7 +919,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updatePostProcess(transform: (PostProcessSettings) -> PostProcessSettings) {
-        mutateScene(undoLabel = "Edit Post-FX") { scene ->
+        val state = _uiState.value
+        undoManager.pushCoalescedSnapshot("Edit Post-FX", state.scene, "postfx")
+        mutateScene(undoLabel = null) { scene ->
             val updated = transform(scene.postProcess.deepCopy())
             scene.copy(postProcess = updated)
         }
@@ -1049,32 +1132,329 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val allFaces = (0 until mesh.triangleCount).toSet()
-        val (label, newMesh) = when (op.trim().lowercase(Locale.US)) {
-            "extrude" -> "Extrude" to MeshOperations.extrudeFaces(mesh, allFaces, 0.25f)
-            "inset" -> "Inset" to MeshOperations.insetFaces(mesh, allFaces, 0.2f)
-            "subdivide" -> "Subdivide" to MeshOperations.subdivideSimple(mesh, smooth = false)
-            "bevel" -> "Bevel" to MeshOperations.bevelMesh(mesh, 0.15f)
-            "smooth" -> "Smooth" to MeshOperations.subdivideSimple(mesh, smooth = true)
-            "flipnormals" -> "Flip Normals" to MeshOperations.flipNormals(mesh)
-            "mirrorx" -> "Mirror X" to MeshOperations.mirrorMesh(mesh, Axis.X, mergeOriginal = true)
-            "arrayx" -> "Array X" to MeshOperations.arrayDuplicate(mesh, count = 3, offset = Vec3(1.5f, 0f, 0f))
-            "uvbox" -> "UV Box Project" to MeshOperations.applyUvProjection(mesh, UvProjectionMode.BOX)
-            "uvspherical" -> "UV Spherical Project" to MeshOperations.applyUvProjection(mesh, UvProjectionMode.SPHERICAL)
-            else -> {
-                setStatus("Unsupported mesh operation: $op")
-                return
-            }
+        val normOp = op.trim().lowercase(Locale.US)
+        if ((normOp == "subdivide" || normOp == "smooth") && !MeshOperations.canSubdivide(mesh)) {
+            setStatus("Mesh too dense to subdivide (${mesh.triangleCount} tris; cap ${MeshOperations.MAX_SUBDIVIDE_INPUT_TRIS})")
+            return
         }
 
-        mutateScene(
-            undoLabel = "$label ${target.name}",
-            status = "$label applied (${newMesh.triangleCount} tris)"
-        ) { scene ->
-            val updatedNodes = scene.nodes.map { node ->
-                if (node.id == selectedId) node.copy(mesh = newMesh) else node
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                when (normOp) {
+                    "extrude" -> "Extrude" to (MeshOperations.extrudeFaces(mesh, (0 until mesh.triangleCount).toSet(), 0.25f) to null)
+                    "inset" -> "Inset" to (MeshOperations.insetFaces(mesh, (0 until mesh.triangleCount).toSet(), 0.2f) to null)
+                    "subdivide" -> "Subdivide" to (MeshOperations.subdivideSimple(mesh, smooth = false) to null)
+                    "bevel" -> "Bevel" to (MeshOperations.bevelMesh(mesh, 0.15f) to null)
+                    "smooth" -> "Smooth" to (MeshOperations.subdivideSimple(mesh, smooth = true) to null)
+                    "taubinsmooth" -> "Taubin Smooth" to (MeshOperations.taubinSmooth(mesh, iterations = 3) to null)
+                    "decimate" -> "Decimate 50%" to (MeshOperations.decimateMesh(mesh, 0.5f) to null)
+                    "symmetrizex" -> "Symmetrize X" to (MeshOperations.symmetrizeMesh(mesh, Axis.X, true) to null)
+                    "centerpivot" -> {
+                        val (centered, offset) = MeshOperations.centerPivot(mesh)
+                        "Center Pivot" to (centered to offset)
+                    }
+                    "flipnormals" -> "Flip Normals" to (MeshOperations.flipNormals(mesh) to null)
+                    "mirrorx" -> "Mirror X" to (MeshOperations.mirrorMesh(mesh, Axis.X, mergeOriginal = true) to null)
+                    "arrayx" -> "Array X" to (MeshOperations.arrayDuplicate(mesh, count = 3, offset = Vec3(1.5f, 0f, 0f)) to null)
+                    "uvbox" -> "UV Box Project" to (MeshOperations.applyUvProjection(mesh, UvProjectionMode.BOX) to null)
+                    "uvspherical" -> "UV Spherical Project" to (MeshOperations.applyUvProjection(mesh, UvProjectionMode.SPHERICAL) to null)
+                    else -> null
+                }
             }
-            scene.copy(nodes = updatedNodes)
+            if (result == null) {
+                setStatus("Unsupported mesh operation: $op")
+                return@launch
+            }
+            val (label, pair) = result
+            val (newMesh, pivotShift) = pair
+            destroySculptSession()
+            mutateScene(
+                undoLabel = "$label ${target.name}",
+                status = "$label applied (${newMesh.triangleCount} tris)"
+            ) { scene ->
+                val updatedNodes = scene.nodes.map { node ->
+                    if (node.id == selectedId) {
+                        val nextT = if (pivotShift != null) {
+                            node.transform.copy(position = node.transform.position + pivotShift)
+                        } else node.transform
+                        node.copy(mesh = newMesh, transform = nextT)
+                    } else node
+                }
+                scene.copy(nodes = updatedNodes)
+            }
+        }
+    }
+
+    fun taubinSmoothSelected() = runMeshOp("taubinsmooth")
+
+    fun decimateSelected(ratio: Float = 0.5f) {
+        val state = _uiState.value
+        val selectedId = state.selectedNodeId ?: return
+        val target = state.scene.findNode(selectedId) ?: return
+        val mesh = target.mesh ?: return
+        if (target.locked) return
+        viewModelScope.launch {
+            val decimated = withContext(Dispatchers.Default) {
+                MeshOperations.decimateMesh(mesh, ratio)
+            }
+            destroySculptSession()
+            mutateScene(
+                undoLabel = "Decimate ${target.name}",
+                status = "Decimated to ${decimated.triangleCount} tris"
+            ) { scene ->
+                scene.copy(nodes = scene.nodes.map { if (it.id == selectedId) it.copy(mesh = decimated) else it })
+            }
+        }
+    }
+
+    fun symmetrizeSelected(axis: Axis = Axis.X) {
+        val state = _uiState.value
+        val selectedId = state.selectedNodeId ?: return
+        val target = state.scene.findNode(selectedId) ?: return
+        val mesh = target.mesh ?: return
+        if (target.locked) return
+        viewModelScope.launch {
+            val sym = withContext(Dispatchers.Default) {
+                MeshOperations.symmetrizeMesh(mesh, axis, positiveToNegative = true)
+            }
+            destroySculptSession()
+            mutateScene(
+                undoLabel = "Symmetrize ${target.name}",
+                status = "Symmetrized ${target.name} (${sym.triangleCount} tris)"
+            ) { scene ->
+                scene.copy(nodes = scene.nodes.map { if (it.id == selectedId) it.copy(mesh = sym) else it })
+            }
+        }
+    }
+
+    fun centerPivotSelected() = runMeshOp("centerpivot")
+
+    fun groundSelectedToFloor() {
+        val state = _uiState.value
+        val selectedId = state.selectedNodeId ?: return
+        val target = state.scene.findNode(selectedId) ?: return
+        val mesh = target.mesh ?: return
+        if (target.locked) return
+        val world = state.scene.getWorldMatrix(selectedId)
+        val aabb = mesh.cachedAABB
+        var minY = Float.POSITIVE_INFINITY
+        val xs = floatArrayOf(aabb.min.x, aabb.max.x)
+        val ys = floatArrayOf(aabb.min.y, aabb.max.y)
+        val zs = floatArrayOf(aabb.min.z, aabb.max.z)
+        for (x in xs) for (y in ys) for (z in zs) {
+            val wy = world.transformPoint(Vec3(x, y, z)).y
+            if (wy < minY) minY = wy
+        }
+        if (!minY.isFinite() || abs(minY) < 1e-4f) return
+        mutateScene(
+            undoLabel = "Ground ${target.name}",
+            status = "Grounded \"${target.name}\" to Y = 0"
+        ) { scene ->
+            scene.copy(
+                nodes = scene.nodes.map { node ->
+                    if (node.id == selectedId) {
+                        node.copy(transform = node.transform.copy(position = node.transform.position.copy(y = node.transform.position.y - minY)))
+                    } else node
+                }
+            )
+        }
+    }
+
+    fun addSculptSphere() {
+        addPrimitive("SculptSphere")
+        setInteractionMode(InteractionMode.SCULPT)
+        onFrameCameraRequest?.invoke()
+    }
+
+    private fun ensureSculptSession(node: SceneNode): Long {
+        val mesh = node.mesh ?: return 0L
+        val vLen = mesh.vertices.size
+        val iLen = mesh.indices.size
+        if (vLen < 9 || iLen < 3) return 0L
+
+        if (sculptSessionHandle != 0L &&
+            sculptSessionNodeId == node.id &&
+            sculptSessionVertLen == vLen &&
+            sculptSessionIdxLen == iLen
+        ) {
+            if (sculptSessionMeshRevision != mesh.revision) {
+                NativeMeshEngine.updateSculptMesh(
+                    sculptSessionHandle,
+                    mesh.vertices,
+                    mesh.normals,
+                    mesh.sculptMask
+                )
+                sculptSessionMeshRevision = mesh.revision
+            }
+            return sculptSessionHandle
+        }
+
+        destroySculptSession()
+        val handle = NativeMeshEngine.createSculptSession(
+            vertices = mesh.vertices,
+            indices = mesh.indices,
+            normals = mesh.normals,
+            mask = mesh.sculptMask
+        )
+        if (handle != 0L) {
+            sculptSessionHandle = handle
+            sculptSessionNodeId = node.id
+            sculptSessionMeshRevision = mesh.revision
+            sculptSessionVertLen = vLen
+            sculptSessionIdxLen = iLen
+        }
+        return handle
+    }
+
+    private fun destroySculptSession() {
+        val handle = sculptSessionHandle
+        sculptSessionHandle = 0L
+        sculptSessionNodeId = null
+        sculptSessionMeshRevision = -1
+        sculptSessionVertLen = 0
+        sculptSessionIdxLen = 0
+        sculptLastDabLocal = null
+        if (handle != 0L) {
+            NativeMeshEngine.destroySculptSession(handle)
+        }
+    }
+
+    fun applySculptDab(
+        nodeId: String,
+        worldHit: Vec3,
+        worldNormal: Vec3,
+        isBegin: Boolean
+    ) {
+        val state = _uiState.value
+        val target = state.scene.findNode(nodeId)?.takeIf { it.type == NodeType.MESH && it.mesh != null }
+            ?: state.selectedNodeId?.let { state.scene.findNode(it) }?.takeIf { it.type == NodeType.MESH && it.mesh != null }
+            ?: return
+        if (target.locked) return
+        val selectedId = target.id
+        val mesh = target.mesh ?: return
+
+        val handle = ensureSculptSession(target)
+        if (handle == 0L) return
+
+        val world = state.scene.getWorldMatrix(selectedId)
+        val invWorld = world.inverse()
+        val localHit = invWorld.transformPoint(worldHit)
+        val localNormal = world.transpose().transformDir(worldNormal).normalized().let {
+            if (it.lengthSquared() > 1e-6f) it else Vec3.UP
+        }
+
+        val symFlags =
+            (if (state.sculptSymmetryX) NativeMeshEngine.SYM_X else 0) or
+            (if (state.sculptSymmetryY) NativeMeshEngine.SYM_Y else 0) or
+            (if (state.sculptSymmetryZ) NativeMeshEngine.SYM_Z else 0)
+
+        val shouldPushUndo = isBegin || !sculptStrokeUndoCaptured
+        if (shouldPushUndo) {
+            sculptStrokeUndoCaptured = true
+            // Deep copy mesh into undo history so structural sharing never aliases live buffers
+            val undoNodes = state.scene.nodes.map { n ->
+                if (n.id == selectedId) n.copy(mesh = mesh.deepCopy()) else n
+            }
+            undoManager.pushSnapshot("Sculpt ${state.sculptBrush.label}", undoNodes, state.scene.clips)
+            sculptStrokeLocalNormal = localNormal
+            sculptLastDabLocal = localHit
+            NativeMeshEngine.beginSculptStroke(
+                handle = handle,
+                hx = localHit.x, hy = localHit.y, hz = localHit.z,
+                nx = localNormal.x, ny = localNormal.y, nz = localNormal.z,
+                brushType = state.sculptBrush.nativeId,
+                radius = state.sculptRadius,
+                falloffType = state.sculptFalloff.nativeId,
+                symmetryFlags = symFlags,
+                radialCount = state.sculptRadialSymmetry,
+                frontFacesOnly = state.sculptFrontFacesOnly
+            )
+        }
+
+        val prevLocal = sculptLastDabLocal ?: localHit
+        val delta = localHit - prevLocal
+        val dist = delta.length()
+        val brush = state.sculptBrush
+        val isDragBrush = brush == SculptBrush.GRAB || brush == SculptBrush.SNAKE_HOOK || brush == SculptBrush.TWIST
+
+        var totalMoved = 0
+        if (isBegin || isDragBrush || dist < 1e-5f) {
+            totalMoved = NativeMeshEngine.applySculptDab(
+                handle = handle,
+                hx = localHit.x, hy = localHit.y, hz = localHit.z,
+                dx = delta.x, dy = delta.y, dz = delta.z,
+                nx = if (isDragBrush) sculptStrokeLocalNormal.x else localNormal.x,
+                ny = if (isDragBrush) sculptStrokeLocalNormal.y else localNormal.y,
+                nz = if (isDragBrush) sculptStrokeLocalNormal.z else localNormal.z,
+                brushType = brush.nativeId,
+                radius = state.sculptRadius,
+                strength = state.sculptStrength,
+                falloffType = state.sculptFalloff.nativeId,
+                invert = state.sculptInvert,
+                symmetryFlags = symFlags,
+                radialCount = state.sculptRadialSymmetry,
+                frontFacesOnly = state.sculptFrontFacesOnly,
+                autoSmoothStrength = state.sculptAutoSmooth
+            )
+            sculptLastDabLocal = localHit
+        } else {
+            // Interpolated dab spacing eliminates choppy dotted strokes on fast finger swipes
+            val spacing = max(state.sculptRadius * state.sculptDabSpacing.coerceIn(0.06f, 0.75f), 0.01f)
+            val steps = (dist / spacing).toInt().coerceIn(1, 16)
+            val stepDir = delta * (1f / steps.toFloat())
+            for (s in 1..steps) {
+                val p = prevLocal + stepDir * s.toFloat()
+                totalMoved += NativeMeshEngine.applySculptDab(
+                    handle = handle,
+                    hx = p.x, hy = p.y, hz = p.z,
+                    dx = stepDir.x, dy = stepDir.y, dz = stepDir.z,
+                    nx = localNormal.x, ny = localNormal.y, nz = localNormal.z,
+                    brushType = brush.nativeId,
+                    radius = state.sculptRadius,
+                    strength = state.sculptStrength,
+                    falloffType = state.sculptFalloff.nativeId,
+                    invert = state.sculptInvert,
+                    symmetryFlags = symFlags,
+                    radialCount = state.sculptRadialSymmetry,
+                    frontFacesOnly = state.sculptFrontFacesOnly,
+                    autoSmoothStrength = state.sculptAutoSmooth
+                )
+            }
+            sculptLastDabLocal = localHit
+        }
+
+        if (totalMoved == 0 && brush != SculptBrush.MASK && !isBegin) {
+            return
+        }
+
+        val outV = FloatArray(mesh.vertices.size)
+        val outN = FloatArray(mesh.normals.size)
+        val outM = if (brush == SculptBrush.MASK || mesh.sculptMask != null) FloatArray(mesh.vertexCount) else null
+        NativeMeshEngine.copySessionData(handle, outV, outN, outM)
+
+        val nextRev = mesh.revision + 1
+        sculptSessionMeshRevision = nextRev
+        val sculpted = mesh.copy(
+            vertices = outV,
+            normals = outN,
+            sculptMask = outM,
+            revision = nextRev
+        )
+        val hasMask = outM?.any { it > 0.01f } == true
+
+        _uiState.update { cur ->
+            val updatedNodes = cur.scene.nodes.map { n ->
+                if (n.id == selectedId) n.copy(mesh = sculpted) else n
+            }
+            cur.copy(
+                scene = cur.scene.copy(nodes = updatedNodes),
+                selectedNodeId = selectedId,
+                sculptHasMask = hasMask,
+                postProcessSelected = false,
+                canUndo = undoManager.canUndo,
+                canRedo = undoManager.canRedo,
+                sceneVersion = cur.sceneVersion + 1
+            )
         }
     }
 
@@ -1084,47 +1464,69 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             ?.takeIf { it.type == NodeType.MESH && it.mesh != null }
             ?: state.scene.nodes.firstOrNull { it.visible && !it.locked && it.type == NodeType.MESH && it.mesh != null }
             ?: return
-        if (target.locked) return
-        val selectedId = target.id
-        val mesh = target.mesh ?: return
-
-        if (state.selectedNodeId != selectedId) {
-            _uiState.update { it.copy(selectedNodeId = selectedId, postProcessSelected = false) }
-        }
-
-        val worldToLocal = state.scene.getWorldMatrix(selectedId).inverse()
-        val localHit = worldToLocal.transformPoint(worldHit)
-        val dragDelta = lastSculptLocalHit?.let { prev -> localHit - prev } ?: Vec3.ZERO
-        lastSculptLocalHit = localHit
-
-        val shouldPushUndo = !sculptStrokeUndoCaptured
-        sculptStrokeUndoCaptured = true
-
-        val sculpted = MeshOperations.applySculptStroke(
-            mesh = mesh,
-            localHit = localHit,
-            brush = state.sculptBrush,
-            radius = state.sculptRadius,
-            strength = state.sculptStrength,
-            invert = state.sculptInvert,
-            symmetryX = state.sculptSymmetryX,
-            symmetryY = state.sculptSymmetryY,
-            symmetryZ = state.sculptSymmetryZ,
-            falloff = state.sculptFalloff,
-            dragDelta = dragDelta
-        )
-
-        mutateScene(undoLabel = if (shouldPushUndo) "Sculpt ${state.sculptBrush.name}" else null) { scene ->
-            val updatedNodes = scene.nodes.map { node ->
-                if (node.id == selectedId) node.copy(mesh = sculpted) else node
-            }
-            scene.copy(nodes = updatedNodes)
-        }
+        applySculptDab(target.id, worldHit, Vec3.UP, isBegin = !sculptStrokeUndoCaptured)
     }
 
     fun commitSculptStroke() {
+        val handle = sculptSessionHandle
+        if (handle != 0L) {
+            NativeMeshEngine.endSculptStroke(handle)
+        }
         sculptStrokeUndoCaptured = false
-        lastSculptLocalHit = null
+        sculptLastDabLocal = null
+    }
+
+    fun clearSculptMask() {
+        val state = _uiState.value
+        val selectedId = state.selectedNodeId ?: return
+        val target = state.scene.findNode(selectedId) ?: return
+        val mesh = target.mesh ?: return
+        if (mesh.sculptMask == null) return
+        val handle = ensureSculptSession(target)
+        if (handle != 0L) NativeMeshEngine.clearMask(handle)
+        val nextRev = mesh.revision + 1
+        sculptSessionMeshRevision = nextRev
+        mutateScene(undoLabel = "Clear Mask", status = "Sculpt mask cleared") { scene ->
+            scene.copy(nodes = scene.nodes.map { if (it.id == selectedId) it.copy(mesh = mesh.copy(sculptMask = null, revision = nextRev)) else it })
+        }
+        _uiState.update { it.copy(sculptHasMask = false) }
+    }
+
+    fun invertSculptMask() {
+        val state = _uiState.value
+        val selectedId = state.selectedNodeId ?: return
+        val target = state.scene.findNode(selectedId) ?: return
+        val mesh = target.mesh ?: return
+        val handle = ensureSculptSession(target)
+        if (handle == 0L) return
+        NativeMeshEngine.invertMask(handle)
+        val outM = FloatArray(mesh.vertexCount)
+        NativeMeshEngine.copySessionData(handle, null, null, outM)
+        val nextRev = mesh.revision + 1
+        sculptSessionMeshRevision = nextRev
+        val hasMask = outM.any { it > 0.01f }
+        mutateScene(undoLabel = "Invert Mask", status = "Sculpt mask inverted") { scene ->
+            scene.copy(nodes = scene.nodes.map { if (it.id == selectedId) it.copy(mesh = mesh.copy(sculptMask = if (hasMask) outM else null, revision = nextRev)) else it })
+        }
+        _uiState.update { it.copy(sculptHasMask = hasMask) }
+    }
+
+    fun smoothSculptMask() {
+        val state = _uiState.value
+        val selectedId = state.selectedNodeId ?: return
+        val target = state.scene.findNode(selectedId) ?: return
+        val mesh = target.mesh ?: return
+        if (mesh.sculptMask == null) return
+        val handle = ensureSculptSession(target)
+        if (handle == 0L) return
+        NativeMeshEngine.smoothMask(handle, 2)
+        val outM = FloatArray(mesh.vertexCount)
+        NativeMeshEngine.copySessionData(handle, null, null, outM)
+        val nextRev = mesh.revision + 1
+        sculptSessionMeshRevision = nextRev
+        mutateScene(undoLabel = "Smooth Mask", status = "Sculpt mask feathered") { scene ->
+            scene.copy(nodes = scene.nodes.map { if (it.id == selectedId) it.copy(mesh = mesh.copy(sculptMask = outM, revision = nextRev)) else it })
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1164,15 +1566,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             undoLabel = "Auto-Bind Skin Weights",
             status = "Bound ${targetMeshes.size} mesh(es) to ${allBones.size} bone(s)"
         ) { currentScene ->
-            val workingCopy = currentScene.deepCopy()
-            val workingBones = workingCopy.nodes.filter { it.type == NodeType.BONE }
             val targetIds = targetMeshes.map { it.id }.toSet()
-            for (meshNode in workingCopy.nodes) {
-                if (meshNode.id in targetIds && meshNode.mesh != null) {
-                    RiggingEngine.autoBindWeights(meshNode, workingBones, workingCopy)
-                }
+            val updatedNodes = currentScene.nodes.map { node ->
+                if (node.id in targetIds && node.mesh != null) {
+                    RiggingEngine.autoBindWeights(node, allBones, currentScene)
+                } else node
             }
-            workingCopy
+            currentScene.copy(nodes = updatedNodes)
         }
     }
 
@@ -1182,22 +1582,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setInteractionMode(mode: InteractionMode) {
         gizmoDragUndoCaptured = false
+        gizmoDragStartTransform = null
+        gizmoDragAccumulated = 0f
         sculptStrokeUndoCaptured = false
-        lastSculptLocalHit = null
+        sculptLastDabLocal = null
+        if (mode != InteractionMode.SCULPT) {
+            destroySculptSession()
+        }
         _uiState.update { state ->
             val nextTab = when (mode) {
                 InteractionMode.SCULPT -> InspectorTab.SCULPT
                 InteractionMode.POSE -> InspectorTab.RIG
                 else -> state.activeTab
             }
-            val autoSelectId = if (mode == InteractionMode.SCULPT && state.selectedNodeId == null) {
-                state.scene.nodes.firstOrNull { it.visible && it.type == NodeType.MESH && it.mesh != null }?.id
-            } else state.selectedNodeId
+            val autoSelectNode = if (mode == InteractionMode.SCULPT && state.selectedNodeId == null) {
+                state.scene.nodes.firstOrNull { it.visible && it.type == NodeType.MESH && it.mesh != null }
+            } else state.selectedNodeId?.let { state.scene.findNode(it) }
+            if (mode == InteractionMode.SCULPT && autoSelectNode?.type == NodeType.MESH && autoSelectNode.mesh != null) {
+                ensureSculptSession(autoSelectNode)
+            }
             state.copy(
                 interactionMode = mode,
                 activeTab = nextTab,
-                selectedNodeId = autoSelectId,
-                postProcessSelected = if (mode == InteractionMode.SCULPT && autoSelectId != null) false else state.postProcessSelected
+                selectedNodeId = autoSelectNode?.id ?: state.selectedNodeId,
+                sculptHasMask = autoSelectNode?.mesh?.sculptMask?.any { it > 0.01f } == true,
+                postProcessSelected = if (mode == InteractionMode.SCULPT && autoSelectNode != null) false else state.postProcessSelected
             )
         }
     }
@@ -1208,6 +1617,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setGizmoTool(tool: GizmoTool) {
         gizmoDragUndoCaptured = false
+        gizmoDragStartTransform = null
+        gizmoDragAccumulated = 0f
         _uiState.update { it.copy(gizmoTool = tool) }
     }
 
@@ -1236,6 +1647,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setSculptSymmetry(x: Boolean = _uiState.value.sculptSymmetryX, y: Boolean = _uiState.value.sculptSymmetryY, z: Boolean = _uiState.value.sculptSymmetryZ) {
         _uiState.update { it.copy(sculptSymmetryX = x, sculptSymmetryY = y, sculptSymmetryZ = z) }
+    }
+
+    fun setSculptRadialSymmetry(count: Int) {
+        _uiState.update { it.copy(sculptRadialSymmetry = count.coerceIn(1, 8)) }
+    }
+
+    fun setSculptFrontFacesOnly(enabled: Boolean) {
+        _uiState.update { it.copy(sculptFrontFacesOnly = enabled) }
+    }
+
+    fun setSculptAutoSmooth(amount: Float) {
+        _uiState.update { it.copy(sculptAutoSmooth = amount.coerceIn(0f, 0.45f)) }
+    }
+
+    fun setSculptDabSpacing(spacing: Float) {
+        _uiState.update { it.copy(sculptDabSpacing = spacing.coerceIn(0.06f, 0.75f)) }
+    }
+
+    fun setSculptLockOrbit(locked: Boolean) {
+        _uiState.update { it.copy(sculptLockOrbit = locked) }
     }
 
     fun setSculptFalloff(falloff: SculptFalloff) {
@@ -1279,6 +1710,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applySettings(settings: StudioSettings) {
+        undoManager.setMaxSteps(settings.undoHistoryLimit)
+        val intervalSec = settings.autosaveIntervalSec.coerceAtLeast(0)
+        if (intervalSec != activeAutosaveIntervalSec) {
+            activeAutosaveIntervalSec = intervalSec
+            autosaveJob?.cancel()
+            autosaveJob = if (intervalSec > 0) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    while (isActive) {
+                        delay(intervalSec * 1000L)
+                        val snapshot = _uiState.value.scene
+                        runCatching {
+                            ProjectStorage.saveProject(getApplication(), snapshot)
+                        }
+                    }
+                }
+            } else null
+        }
+
         _uiState.update { state ->
             state.copy(
                 gizmoSensitivity = settings.gizmoSensitivity.coerceIn(0.2f, 3.0f),
@@ -1295,18 +1744,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun seekFrame(frame: Int) = setFrame(frame.toFloat())
 
+    fun stepFrame(delta: Int) {
+        setFrame(_uiState.value.currentFrame.roundToInt().toFloat() + delta)
+    }
+
+    fun toggleClipLoop() {
+        mutateScene(undoLabel = "Toggle Clip Loop") { scene ->
+            val ensured = ensureActiveClip(scene)
+            val activeId = ensured.activeClipId ?: ensured.clips.firstOrNull()?.id
+            val updatedClips = ensured.clips.map { clip ->
+                if (clip.id == activeId) clip.copy(loop = !clip.loop) else clip
+            }
+            ensured.copy(clips = updatedClips)
+        }
+    }
+
     fun setFrame(frame: Float) {
         val state = _uiState.value
         val clip = getActiveClip(state.scene)
         val maxFrame = computeTotalFrames(clip, state.fps)
         val clamped = frame.coerceIn(0f, maxFrame)
 
-        if (clip != null) {
+        val animatedScene = if (clip != null) {
             AnimationEngine.applyClipAtFrame(state.scene, clip, clamped)
+        } else {
+            state.scene
         }
 
         _uiState.update { current ->
             current.copy(
+                scene = animatedScene,
                 currentFrame = clamped,
                 sceneVersion = current.sceneVersion + 1
             )
@@ -1349,8 +1816,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val ensured = ensureActiveClip(scene)
             val activeClip = getActiveClip(ensured) ?: return@mutateScene ensured
             val targetNode = ensured.findNode(selectedId) ?: return@mutateScene ensured
-            AnimationEngine.insertKeyframe(activeClip, targetNode, frameInt, EasingType.EASE_IN_OUT)
-            ensured
+            val updatedClip = AnimationEngine.insertKeyframe(activeClip, targetNode, frameInt, EasingType.EASE_IN_OUT)
+            ensured.copy(clips = ensured.clips.map { if (it.id == updatedClip.id) updatedClip else it })
         }
     }
 
@@ -1368,8 +1835,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             status = "Removed keyframe for \"${target.name}\" at frame $frameInt"
         ) { scene ->
             val activeClip = getActiveClip(scene) ?: return@mutateScene scene
-            AnimationEngine.deleteKeyframe(activeClip, selectedId, frameInt)
-            scene
+            val updatedClip = AnimationEngine.deleteKeyframe(activeClip, selectedId, frameInt)
+            scene.copy(clips = scene.clips.map { if (it.id == updatedClip.id) updatedClip else it })
         }
     }
 
@@ -1411,29 +1878,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val clip = getActiveClip(state.scene)
                 val totalFrames = computeTotalFrames(clip, state.fps)
                 var nextFrame = state.currentFrame + deltaSec * state.fps
+                var reachedEnd = false
                 if (nextFrame > totalFrames) {
                     if (clip == null || clip.loop) {
                         nextFrame %= totalFrames.coerceAtLeast(1f)
                     } else {
                         nextFrame = totalFrames
-                        _uiState.update { it.copy(currentFrame = nextFrame, isPlaying = false) }
-                        if (clip != null) {
-                            AnimationEngine.applyClipAtFrame(state.scene, clip, nextFrame)
-                        }
-                        break
+                        reachedEnd = true
                     }
                 }
 
-                if (clip != null) {
+                val animatedScene = if (clip != null) {
                     AnimationEngine.applyClipAtFrame(state.scene, clip, nextFrame)
+                } else {
+                    state.scene
                 }
 
                 _uiState.update { current ->
                     current.copy(
+                        scene = animatedScene,
                         currentFrame = nextFrame,
+                        isPlaying = !reachedEnd,
                         sceneVersion = current.sceneVersion + 1
                     )
                 }
+                if (reachedEnd) break
             }
         }
     }
@@ -1450,15 +1919,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun undo() {
         val state = _uiState.value
-        val workingScene = state.scene.deepCopy()
         val undoName = undoManager.undoLabel ?: "action"
-        val restored = undoManager.undo(workingScene) ?: return
+        val restored = undoManager.undo(state.scene) ?: return
         val validSelection = state.selectedNodeId?.takeIf { id -> restored.findNode(id) != null }
+        val selNode = validSelection?.let { restored.findNode(it) }
+        sculptSessionMeshRevision = -1
 
         _uiState.update { current ->
             current.copy(
                 scene = restored,
                 selectedNodeId = validSelection,
+                sculptHasMask = selNode?.mesh?.sculptMask?.any { it > 0.01f } == true,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
                 statusMessage = "Undid $undoName",
@@ -1469,15 +1940,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun redo() {
         val state = _uiState.value
-        val workingScene = state.scene.deepCopy()
         val redoName = undoManager.redoLabel ?: "action"
-        val restored = undoManager.redo(workingScene) ?: return
+        val restored = undoManager.redo(state.scene) ?: return
         val validSelection = state.selectedNodeId?.takeIf { id -> restored.findNode(id) != null }
+        val selNode = validSelection?.let { restored.findNode(it) }
+        sculptSessionMeshRevision = -1
 
         _uiState.update { current ->
             current.copy(
                 scene = restored,
                 selectedNodeId = validSelection,
+                sculptHasMask = selNode?.mesh?.sculptMask?.any { it > 0.01f } == true,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
                 statusMessage = "Redid $redoName",
@@ -1503,25 +1976,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        return runCatching {
-            val scene = _uiState.value.scene
-            val exportsDir = ensureExportsDir()
-            val safeName = sanitizeFilename(scene.metadata.name)
-            val stamp = timestampSuffix()
-            val outFile = File(exportsDir, "${safeName}_$stamp.$ext")
+        val scene = _uiState.value.scene
+        val exportsDir = ensureExportsDir()
+        val safeName = sanitizeFilename(scene.metadata.name)
+        val stamp = timestampSuffix()
+        val outFile = File(exportsDir, "${safeName}_$stamp.$ext")
+        setStatus("Exporting $normalized...")
 
-            when (normalized) {
-                "OBJ" -> ModelExchange.exportObj(scene, outFile)
-                "STL" -> ModelExchange.exportStl(scene, outFile)
-                "GLB" -> ModelExchange.exportGlb(scene, outFile)
-                "RBXMX" -> ModelExchange.exportRbxmx(scene, outFile)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    when (normalized) {
+                        "OBJ" -> ModelExchange.exportObj(scene, outFile)
+                        "STL" -> ModelExchange.exportStl(scene, outFile)
+                        "GLB" -> ModelExchange.exportGlb(scene, outFile)
+                        "RBXMX" -> ModelExchange.exportRbxmx(scene, outFile)
+                    }
+                    outFile
+                }
             }
-
-            setStatus("Exported $normalized to exports/${outFile.name}")
-            outFile
-        }.onFailure { err ->
-            setStatus("Export failed: ${err.message ?: "unknown error"}")
-        }.getOrNull()
+            result.onSuccess {
+                setStatus("Exported $normalized to exports/${outFile.name}")
+            }.onFailure { err ->
+                setStatus("Export failed: ${err.message ?: "unknown error"}")
+            }
+        }
+        return outFile
     }
 
     fun renderViewportPng() {
@@ -1536,25 +2016,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveRenderedBitmap(bitmap: Bitmap): File? {
-        return runCatching {
-            val exportsDir = ensureExportsDir()
-            val safeName = sanitizeFilename(_uiState.value.scene.metadata.name)
-            val outFile = File(exportsDir, "${safeName}_Render_${timestampSuffix()}.png")
-            FileOutputStream(outFile).use { stream ->
-                val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                if (!ok) error("PNG compression failed")
-                stream.flush()
+        val exportsDir = ensureExportsDir()
+        val safeName = sanitizeFilename(_uiState.value.scene.metadata.name)
+        val outFile = File(exportsDir, "${safeName}_Render_${timestampSuffix()}.png")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    FileOutputStream(outFile).use { stream ->
+                        val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                        if (!ok) error("PNG compression failed")
+                        stream.flush()
+                    }
+                }
             }
-            setStatus("Saved render PNG to exports/${outFile.name}")
-            outFile
-        }.onFailure { err ->
-            setStatus("Render save failed: ${err.message ?: "unknown error"}")
-        }.getOrNull()
+            result.onSuccess {
+                setStatus("Saved render PNG to exports/${outFile.name}")
+            }.onFailure { err ->
+                setStatus("Render save failed: ${err.message ?: "unknown error"}")
+            }
+        }
+        return outFile
     }
 
     override fun onCleared() {
         playbackJob?.cancel()
         playbackJob = null
+        autosaveJob?.cancel()
+        autosaveJob = null
+        destroySculptSession()
         super.onCleared()
     }
 
@@ -1595,13 +2084,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val ensured = ensureActiveClip(scene)
         val clip = getActiveClip(ensured) ?: return ensured
         val node = ensured.findNode(nodeId) ?: return ensured
-        AnimationEngine.insertKeyframe(
+        val updatedClip = AnimationEngine.insertKeyframe(
             clip = clip,
             node = node,
             frame = frame.roundToInt().coerceAtLeast(0),
             easing = EasingType.EASE_IN_OUT
         )
-        return ensured
+        return ensured.copy(clips = ensured.clips.map { if (it.id == updatedClip.id) updatedClip else it })
     }
 
     private fun ensureActiveClip(scene: StudioScene): StudioScene {

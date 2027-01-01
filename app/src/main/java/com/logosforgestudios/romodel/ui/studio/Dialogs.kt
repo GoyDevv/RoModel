@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.AddBox
 import androidx.compose.material.icons.rounded.Architecture
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.BorderColor
+import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Category
@@ -125,6 +126,7 @@ private val ADDABLE_OBJECTS: List<AddableObjectSpec> = listOf(
     AddableObjectSpec("Cube", "Cube", "6-face box mesh", ObjectCategory.PRIMITIVES, Icons.Rounded.ViewInAr),
     AddableObjectSpec("UVSphere", "UV Sphere", "Lat/lon quad sphere", ObjectCategory.PRIMITIVES, Icons.Rounded.Public),
     AddableObjectSpec("IcoSphere", "Ico Sphere", "Geodesic tri sphere", ObjectCategory.PRIMITIVES, Icons.Rounded.Hexagon),
+    AddableObjectSpec("SculptSphere", "Sculpt Sphere", "High-res clay base (5k tris)", ObjectCategory.PRIMITIVES, Icons.Rounded.BubbleChart),
     AddableObjectSpec("Cylinder", "Cylinder", "Capped circular prism", ObjectCategory.PRIMITIVES, Icons.Rounded.RadioButtonChecked),
     AddableObjectSpec("Cone", "Cone", "Tapered circular mesh", ObjectCategory.PRIMITIVES, Icons.Rounded.ChangeHistory),
     AddableObjectSpec("Torus", "Torus", "Procedural ring mesh", ObjectCategory.PRIMITIVES, Icons.Rounded.DonutLarge),
@@ -1246,7 +1248,7 @@ fun ExportRenderDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Save scene geometry to disk or capture a GLES3 PNG snapshot",
+                                text = "Save scene geometry to disk or capture a Filament PNG snapshot",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1303,13 +1305,13 @@ fun ExportRenderDialog(
                             }
                             Column {
                                 Text(
-                                    text = "Render PNG from GLES3 Viewport",
+                                    text = "Render PNG from Active Viewport",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Captures the active camera framebuffer directly to PNG",
+                                    text = "Captures the live Filament PBR frame (or GLES3 fallback) to PNG",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

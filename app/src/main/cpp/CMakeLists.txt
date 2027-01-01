@@ -19,7 +19,9 @@ target_compile_options(
     -Wextra
     -Wno-unused-parameter
     $<$<CONFIG:Release>:-O3>
-    $<$<CONFIG:Release>:-ffast-math>
+    $<$<CONFIG:Release>:-fno-math-errno>
+    $<$<CONFIG:Release>:-fno-trapping-math>
+    $<$<CONFIG:Release>:-DNDEBUG>
 )
 
 find_library(

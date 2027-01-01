@@ -13,11 +13,12 @@
 - **Manageable Post-Processing:** Per-scene toggles and controls for Tone Mapping (ACES, AgX, Filmic, Linear), Bloom, SSAO, Vignette, Fog, and FXAA.
 - **Recursive Hierarchy Explorer:** Nested scene tree with inline visibility checkboxes for organizing complex models, rigs, and lights.
 - **Unified Collapsible Properties:** Streamlined inspector with collapsible sections and unlimited numeric transform inputs for position, rotation, and scale.
-- **Custom Parts & Procedural Primitives:** Create and edit custom parts alongside procedural primitives, mesh operations, and sculpting tools.
+- **Custom Parts & Procedural Primitives:** Create and edit custom parts alongside procedural primitives, a Sculpt Sphere preset, mesh operations (extrude, inset, subdivide, bevel, Taubin smooth, decimate, symmetrize, center pivot), and BVH-accelerated sculpting.
+- **14-Brush Sculpt Studio (C++17 BVH):** Persistent zero-allocation sculpting session (`Draw`, `Clay`, `Clay Strips`, `Grab`, `Inflate`, `Pinch`, `Smooth`, `Crease`, `Flatten`, `Scrape`, `Layer`, `Twist`, `Snake Hook`, `Mask`) with 6 falloff curves, mirror + radial symmetry (1x–8x), masking tools, interpolated dab spacing, front-faces-only, auto-smooth, orbit lock, and a live 3D brush cursor overlay.
 - **All 5 Light Types:** Full scene lighting support for Directional, Sun, Point, Spot, and Focused Spot lights.
-- **R6/R15 Skeletal Rigging & Keyframe Timeline:** Built-in R6 and R15 character rig templates, bone hierarchies, skinning, and a keyframe animation timeline.
-- **Full-Screen Video/Memory Settings:** Dedicated full-screen configuration for rendering backend, quality scaling, and memory budgets.
-- **Multi-Format Export:** Native `.romodel` project format plus `.obj`, `.stl`, `.glb`, `.rbxmx`, and offscreen PNG export.
+- **R6/R15 Skeletal Rigging & Keyframe Timeline:** Built-in R6 and R15 character rig templates, bone hierarchies, auto-bound skinning, frame stepping, loop toggling, and a keyframe animation timeline.
+- **Full-Screen Video/Memory Settings:** Dedicated full-screen configuration for rendering backend, quality scaling, undo limits, snapping, autosave, and memory budgets.
+- **Multi-Format Export:** Native `.romodel` project format (with post-processing & sculpt mask persistence) plus `.obj`, `.stl`, `.glb`, `.rbxmx`, and live Filament `PixelCopy` PNG render export (with automatic GLES3 fallback).
 
 ## Screenshots
 
@@ -28,8 +29,8 @@ _Screenshots coming soon._
 | Layer | Technology |
 | :--- | :--- |
 | **UI & App Framework** | Kotlin + Jetpack Compose (Material 3 / Material You) |
-| **3D Renderer** | Google Filament `1.69.5` (Vulkan / OpenGL ES) |
-| **Native Mesh Engine** | C++17 Android NDK (`libromodel_core.so`) |
+| **3D Renderer** | Google Filament `1.69.5` (Vulkan / OpenGL ES + GLES3 fallback) |
+| **Native Mesh Engine** | C++17 Android NDK (`libromodel_native.so`) |
 | **Packaging** | Universal 32-bit + 64-bit APK (`armeabi-v7a`, `arm64-v8a`, `x86_64`) |
 
 ## Building from Source

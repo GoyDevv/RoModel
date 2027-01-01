@@ -391,6 +391,10 @@ object PrimitiveGenerator {
         return b.build()
     }
 
+    /** High-resolution equilateral icosphere ideal for clay sculpting without UV seam tearing. */
+    fun createSculptSphere(radius: Float = 0.85f, subdivisions: Int = 4): MeshData =
+        createIcoSphere(radius = radius, subdivisions = subdivisions.coerceIn(2, 5))
+
     fun createCylinder(
         radius: Float = 0.5f,
         height: Float = 1.0f,

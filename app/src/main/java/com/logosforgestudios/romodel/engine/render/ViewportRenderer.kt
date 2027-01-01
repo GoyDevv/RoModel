@@ -17,6 +17,7 @@ import com.logosforgestudios.romodel.engine.scene.LightKind
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.NodeType
 import com.logosforgestudios.romodel.engine.scene.SceneNode
+import com.logosforgestudios.romodel.engine.scene.SculptBrush
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
@@ -51,21 +52,59 @@ class OrbitCamera(
     var nearPlane: Float = 0.08f
     var farPlane: Float = 500f
 
+    private var eyeKeyTx = Float.NaN
+    private var eyeKeyTy = Float.NaN
+    private var eyeKeyTz = Float.NaN
+    private var eyeKeyDist = Float.NaN
+    private var eyeKeyYaw = Float.NaN
+    private var eyeKeyPitch = Float.NaN
+    private var cachedEye: Vec3 = Vec3.ZERO
+
+    private var viewValid = false
+    private var cachedView: Mat4 = Mat4.identity()
+
+    private var projKeyAspect = Float.NaN
+    private var projKeyFov = Float.NaN
+    private var projKeyNear = Float.NaN
+    private var projKeyFar = Float.NaN
+    private var cachedProj: Mat4 = Mat4.identity()
+
     fun getEyePosition(): Vec3 {
+        val clampedPitch = pitchDeg.coerceIn(-88f, 88f)
+        if (target.x == eyeKeyTx && target.y == eyeKeyTy && target.z == eyeKeyTz &&
+            distance == eyeKeyDist && yawDeg == eyeKeyYaw && clampedPitch == eyeKeyPitch
+        ) {
+            return cachedEye
+        }
         val yawRad = yawDeg * DEG_TO_RAD
-        val pitchRad = pitchDeg.coerceIn(-88f, 88f) * DEG_TO_RAD
+        val pitchRad = clampedPitch * DEG_TO_RAD
         val cosPitch = cos(pitchRad)
         val x = target.x + distance * cosPitch * sin(yawRad)
         val y = target.y + distance * sin(pitchRad)
         val z = target.z + distance * cosPitch * cos(yawRad)
-        return Vec3(x, y, z)
+        eyeKeyTx = target.x; eyeKeyTy = target.y; eyeKeyTz = target.z
+        eyeKeyDist = distance; eyeKeyYaw = yawDeg; eyeKeyPitch = clampedPitch
+        cachedEye = Vec3(x, y, z)
+        viewValid = false
+        return cachedEye
     }
 
-    fun getViewMatrix(): Mat4 = Mat4.lookAt(getEyePosition(), target, Vec3.UP)
+    fun getViewMatrix(): Mat4 {
+        val eye = getEyePosition()
+        if (viewValid) return cachedView
+        cachedView = Mat4.lookAt(eye, target, Vec3.UP)
+        viewValid = true
+        return cachedView
+    }
 
     fun getProjectionMatrix(aspect: Float): Mat4 {
         val safeAspect = if (aspect.isFinite() && aspect > 0.05f) aspect else 1f
-        return Mat4.perspective(fovDeg * DEG_TO_RAD, safeAspect, nearPlane, farPlane)
+        if (safeAspect == projKeyAspect && fovDeg == projKeyFov && nearPlane == projKeyNear && farPlane == projKeyFar) {
+            return cachedProj
+        }
+        projKeyAspect = safeAspect; projKeyFov = fovDeg; projKeyNear = nearPlane; projKeyFar = farPlane
+        cachedProj = Mat4.perspective(fovDeg * DEG_TO_RAD, safeAspect, nearPlane, farPlane)
+        return cachedProj
     }
 
     /**
@@ -197,6 +236,72 @@ class ViewportRenderer(
 
     @Volatile
     var orbitSensitivity: Float = 1.0f
+
+    @Volatile
+    var filamentCaptureHandler: ((onComplete: (Bitmap) -> Unit) -> Unit)? = null
+
+    @Volatile
+    var activeSculptSessionHandle: Long = 0L
+
+    @Volatile
+    var activeSculptNodeId: String? = null
+
+    @Volatile
+    var sculptCursor: SculptCursorState? = null
+
+    @Volatile
+    var sculptBrush: SculptBrush = SculptBrush.DRAW
+
+    @Volatile
+    var sculptRadius: Float = 0.35f
+
+    @Volatile
+    var sculptStrength: Float = 0.35f
+
+    @Volatile
+    var sculptInvert: Boolean = false
+
+    @Volatile
+    var sculptSymX: Boolean = false
+
+    @Volatile
+    var sculptSymY: Boolean = false
+
+    @Volatile
+    var sculptSymZ: Boolean = false
+
+    @Volatile
+    var sculptRadialSymmetry: Int = 1
+
+    @Volatile
+    var sculptLockOrbit: Boolean = false
+
+    @Volatile
+    var sculptIsStrokeActive: Boolean = false
+
+    @Volatile
+    var isAnimating: Boolean = false
+
+    @Volatile
+    var renderDirtyFlag: Boolean = true
+
+    fun requestRender() {
+        renderDirtyFlag = true
+    }
+
+    data class MeshHitResult(
+        val worldPos: Vec3,
+        val worldNormal: Vec3,
+        val localPos: Vec3,
+        val localNormal: Vec3,
+        val hitT: Float
+    )
+
+    data class SculptCursorState(
+        val worldPos: Vec3,
+        val worldNormal: Vec3,
+        val nodeId: String
+    )
 
     @Volatile
     var viewportWidth: Int = 1
@@ -340,10 +445,17 @@ class ViewportRenderer(
     fun getCurrentScene(): StudioScene? = sceneRef.get()
 
     /**
-     * Requests a clean upright PNG-ready [Bitmap] capture of the viewport on the next GL frame.
+     * Requests a clean upright PNG-ready [Bitmap] capture of the viewport.
+     * Uses Filament [PixelCopy] capture when running under Filament, or GLES3 readback otherwise.
      */
     fun requestRenderPng(onComplete: (Bitmap) -> Unit) {
-        pendingCaptureRef.set(onComplete)
+        val filamentHandler = filamentCaptureHandler
+        if (filamentHandler != null) {
+            filamentHandler(onComplete)
+        } else {
+            pendingCaptureRef.set(onComplete)
+            renderDirtyFlag = true
+        }
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -922,15 +1034,26 @@ class ViewportRenderer(
 
             val mesh = node.mesh
             if (node.type == NodeType.MESH && mesh != null && mesh.vertices.size >= 9 && mesh.indices.size >= 3) {
-                val localAabb = mesh.computeAABB()
+                val localAabb = mesh.cachedAABB
                 if (localAabb.intersectsRay(localRay) < 0f) continue
 
-                val localT = NativeMeshEngine.raycastMesh(
-                    localOrigin.toFloatArray(),
-                    localDir.toFloatArray(),
-                    mesh.vertices,
-                    mesh.indices
-                )
+                val localT = if (activeSculptNodeId == node.id && activeSculptSessionHandle != 0L) {
+                    val out8 = FloatArray(8)
+                    if (NativeMeshEngine.raycastSession(
+                            activeSculptSessionHandle,
+                            localOrigin.x, localOrigin.y, localOrigin.z,
+                            localDir.x, localDir.y, localDir.z,
+                            out8
+                        )
+                    ) out8[0] else -1f
+                } else {
+                    NativeMeshEngine.raycastMesh(
+                        localOrigin.toFloatArray(),
+                        localDir.toFloatArray(),
+                        mesh.vertices,
+                        mesh.indices
+                    )
+                }
                 if (localT >= 0f) {
                     val localHit = localRay.pointAt(localT)
                     val worldHit = worldMat.transformPoint(localHit)
@@ -1007,10 +1130,15 @@ class ViewportRenderer(
     }
 
     /**
-     * Casts a ray against a specific mesh node and returns the exact world-space surface
-     * hit position for real-time sculpting, or null if the ray misses the mesh.
+     * Casts a ray against a specific mesh node and returns world hit position, world normal,
+     * local hit position, and local normal for BVH-accelerated sculpting & cursor orientation.
      */
-    fun pickMeshHit(nodeId: String, x: Float, y: Float): Vec3? {
+    fun pickMeshHitDetailed(
+        nodeId: String,
+        x: Float,
+        y: Float,
+        sessionHandle: Long = 0L
+    ): MeshHitResult? {
         val scene = sceneRef.get() ?: return null
         val node = scene.findNode(nodeId) ?: return null
         if (!node.visible) return null
@@ -1028,20 +1156,63 @@ class ViewportRenderer(
         val localDir = localDirRaw / localDirLen
         val localRay = Ray(localOrigin, localDir)
 
-        val localAabb = mesh.computeAABB()
-        if (localAabb.intersectsRay(localRay) < 0f) return null
+        val localPos: Vec3
+        val localNormal: Vec3
+        val localT: Float
 
-        val localT = NativeMeshEngine.raycastMesh(
-            localOrigin.toFloatArray(),
-            localDir.toFloatArray(),
-            mesh.vertices,
-            mesh.indices
+        if (sessionHandle != 0L) {
+            val out8 = FloatArray(8)
+            val hit = NativeMeshEngine.raycastSession(
+                sessionHandle,
+                localOrigin.x, localOrigin.y, localOrigin.z,
+                localDir.x, localDir.y, localDir.z,
+                out8
+            )
+            if (!hit) return null
+            localT = out8[0]
+            localPos = Vec3(out8[1], out8[2], out8[3])
+            localNormal = Vec3(out8[4], out8[5], out8[6]).normalized().let {
+                if (it.lengthSquared() > 1e-6f) it else -localDir
+            }
+        } else {
+            val localAabb = mesh.cachedAABB
+            if (localAabb.intersectsRay(localRay) < 0f) return null
+            localT = NativeMeshEngine.raycastMesh(
+                localOrigin.toFloatArray(),
+                localDir.toFloatArray(),
+                mesh.vertices,
+                mesh.indices
+            )
+            if (localT < 0f) return null
+            localPos = localRay.pointAt(localT)
+            localNormal = -localDir
+        }
+
+        val worldPos = worldMat.transformPoint(localPos)
+        val normalMat = invWorld.transpose()
+        val worldNormal = normalMat.transformDir(localNormal).normalized().let {
+            if (it.lengthSquared() > 1e-6f) it else -worldRay.direction
+        }
+        return MeshHitResult(
+            worldPos = worldPos,
+            worldNormal = worldNormal,
+            localPos = localPos,
+            localNormal = localNormal,
+            hitT = localT
         )
-        if (localT < 0f) return null
-
-        val localHit = localRay.pointAt(localT)
-        return worldMat.transformPoint(localHit)
     }
+
+    /**
+     * Casts a ray against a specific mesh node and returns the exact world-space surface
+     * hit position for real-time sculpting, or null if the ray misses the mesh.
+     */
+    fun pickMeshHit(nodeId: String, x: Float, y: Float): Vec3? =
+        pickMeshHitDetailed(
+            nodeId = nodeId,
+            x = x,
+            y = y,
+            sessionHandle = if (activeSculptNodeId == nodeId) activeSculptSessionHandle else 0L
+        )?.worldPos
 
     /**
      * Converts a 2D screen drag delta ([dx], [dy]) into a calibrated, clamped signed
@@ -1473,22 +1644,8 @@ class ViewportRenderer(
     // Math & Hierarchy Helpers
     // -------------------------------------------------------------------------
 
-    private fun computeWorldMatrix(node: SceneNode, scene: StudioScene): Mat4 {
-        val chain = ArrayList<SceneNode>()
-        val visited = HashSet<String>()
-        var current: SceneNode? = node
-        while (current != null && visited.add(current.id)) {
-            chain.add(current)
-            val pid = current.parentId
-            current = if (pid != null) scene.findNode(pid) else null
-        }
-        if (chain.isEmpty()) return Mat4.identity()
-        var world = localTransformMatrix(chain.last())
-        for (i in chain.size - 2 downTo 0) {
-            world = world * localTransformMatrix(chain[i])
-        }
-        return world
-    }
+    private fun computeWorldMatrix(node: SceneNode, scene: StudioScene): Mat4 =
+        scene.getWorldMatrix(node.id)
 
     private fun computeWorldPosition(node: SceneNode, scene: StudioScene): Vec3 {
         val m = computeWorldMatrix(node, scene).m

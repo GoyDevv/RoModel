@@ -1,12 +1,10 @@
 package com.logosforgestudios.romodel.engine.render
 
 import android.annotation.SuppressLint
+import android.opengl.GLSurfaceView
 import android.view.MotionEvent
 import android.view.ViewConfiguration
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -14,20 +12,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Composable 3D Viewport powered 100% by Google Filament 1.69.5 (Vulkan + OpenGL ES backends),
- * sharing [ViewportRenderer] for unified camera math, raycast picking, and calibrated 3D gizmos.
+ * Composable 3D Viewport powered by Google Filament 1.69.5 (Vulkan + OpenGL ES backends),
+ * with automatic fallback to the built-in OpenGL ES 3.0 [GLSurfaceView] + [ViewportRenderer]
+ * if Filament initialization fails on a device.
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -46,6 +46,7 @@ fun ViewportView(
     onGizmoDrag: (axis: Int, delta: Float, tool: GizmoTool) -> Unit = { _, _, _ -> },
     onGizmoDragEnd: () -> Unit = {},
     onSculptStroke: (nodeId: String, worldHitPos: Vec3) -> Unit = { _, _ -> },
+    onSculptDab: ((nodeId: String, worldHitPos: Vec3, worldNormal: Vec3, isBegin: Boolean) -> Unit)? = null,
     onSculptStrokeEnd: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -59,6 +60,7 @@ fun ViewportView(
     val currentOnGizmoDrag by rememberUpdatedState(onGizmoDrag)
     val currentOnGizmoDragEnd by rememberUpdatedState(onGizmoDragEnd)
     val currentOnSculptStroke by rememberUpdatedState(onSculptStroke)
+    val currentOnSculptDab by rememberUpdatedState(onSculptDab)
     val currentOnSculptStrokeEnd by rememberUpdatedState(onSculptStrokeEnd)
 
     var filamentFailed by remember { mutableStateOf(false) }
@@ -76,6 +78,7 @@ fun ViewportView(
         renderer.gizmoSensitivity = settings.gizmoSensitivity
         renderer.orbitSensitivity = settings.orbitSensitivity
         renderer.onFpsUpdate = { fps -> currentOnFpsUpdate(fps) }
+        renderer.requestRender()
     }
 
     val touchSlop = remember(context) {
@@ -95,21 +98,34 @@ fun ViewportView(
             onGizmoDrag = { axis, delta, tool -> currentOnGizmoDrag(axis, delta, tool) },
             onGizmoDragEnd = { currentOnGizmoDragEnd() },
             onSculptStroke = { nodeId, hit -> currentOnSculptStroke(nodeId, hit) },
+            onSculptDab = { nodeId, hit, normal, isBegin ->
+                val handler = currentOnSculptDab
+                if (handler != null) {
+                    handler(nodeId, hit, normal, isBegin)
+                } else {
+                    currentOnSculptStroke(nodeId, hit)
+                }
+            },
             onSculptStrokeEnd = { currentOnSculptStrokeEnd() }
         )
     }
 
     if (filamentFailed) {
-        Box(
+        // Automatic OpenGL ES 3.0 fallback when Filament cannot initialize on this device
+        AndroidView(
             modifier = modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "3D Viewport unavailable on this device",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+            factory = { ctx ->
+                renderer.filamentCaptureHandler = null
+                GLSurfaceView(ctx).apply {
+                    setEGLContextClientVersion(3)
+                    setRenderer(renderer)
+                    renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    setOnTouchListener { _, event ->
+                        touchController.onTouchEvent(event)
+                    }
+                }
+            }
+        )
     } else {
         FilamentViewportHost(
             scene = scene,
@@ -131,8 +147,9 @@ fun ViewportView(
 /**
  * Low-latency multi-touch gesture state machine for the 3D viewport:
  * - 1-finger tap: 3D raycast object selection
- * - 1-finger drag: Gizmo axis transform (if hit), Sculpt stroke (in Sculpt Mode), or Camera Orbit
- * - 2-finger pinch + drag: Simultaneous Camera Zoom & Pan
+ * - 1-finger drag: Gizmo axis transform (if hit), Sculpt stroke (in Sculpt Mode with BVH raycast +
+ *   grab/snake-hook plane tracking), or Camera Orbit
+ * - 2-finger pinch + drag: Simultaneous Camera Zoom & Pan (works seamlessly inside Sculpt Mode)
  */
 private class ViewportTouchController(
     private val renderer: ViewportRenderer,
@@ -146,6 +163,7 @@ private class ViewportTouchController(
     private val onGizmoDrag: (axis: Int, delta: Float, tool: GizmoTool) -> Unit,
     private val onGizmoDragEnd: () -> Unit,
     private val onSculptStroke: (nodeId: String, worldHitPos: Vec3) -> Unit,
+    private val onSculptDab: (nodeId: String, worldHitPos: Vec3, worldNormal: Vec3, isBegin: Boolean) -> Unit,
     private val onSculptStrokeEnd: () -> Unit
 ) {
     private enum class GestureMode {
@@ -159,6 +177,9 @@ private class ViewportTouchController(
     private var mode = GestureMode.NONE
     private var activeGizmoAxis = -1
     private var activeSculptNodeId: String? = null
+    private var sculptGrabPlanePoint: Vec3? = null
+    private var sculptGrabPlaneNormal: Vec3? = null
+    private var sculptLastNormal: Vec3 = Vec3.UP
 
     private var downX = 0f
     private var downY = 0f
@@ -183,18 +204,36 @@ private class ViewportTouchController(
                 movedBeyondSlop = false
                 activeGizmoAxis = -1
                 activeSculptNodeId = null
+                sculptGrabPlanePoint = null
+                sculptGrabPlaneNormal = null
 
                 val interaction = getInteractionMode()
                 val selId = getSelectedNodeId()
                 val tool = getGizmoTool()
 
                 if (interaction == InteractionMode.SCULPT && selId != null) {
-                    val hit = renderer.pickMeshHit(selId, event.x, event.y)
+                    val sessionHandle = if (renderer.activeSculptNodeId == selId) renderer.activeSculptSessionHandle else 0L
+                    val hit = renderer.pickMeshHitDetailed(selId, event.x, event.y, sessionHandle)
                     if (hit != null) {
                         mode = GestureMode.SCULPT
                         activeSculptNodeId = selId
                         movedBeyondSlop = true
-                        onSculptStroke(selId, hit)
+                        sculptLastNormal = hit.worldNormal
+                        val viewForward = (renderer.camera.target - renderer.camera.getEyePosition()).normalized()
+                        sculptGrabPlanePoint = hit.worldPos
+                        sculptGrabPlaneNormal = if (viewForward.lengthSquared() > 1e-6f) -viewForward else Vec3.UNIT_Z
+                        renderer.sculptIsStrokeActive = true
+                        renderer.sculptCursor = ViewportRenderer.SculptCursorState(
+                            worldPos = hit.worldPos,
+                            worldNormal = hit.worldNormal,
+                            nodeId = selId
+                        )
+                        renderer.requestRender()
+                        onSculptDab(selId, hit.worldPos, hit.worldNormal, true)
+                        return true
+                    } else if (renderer.sculptLockOrbit) {
+                        // Consume drag when orbit lock is toggled so users don't accidentally spin camera
+                        mode = GestureMode.NONE
                         return true
                     }
                 }
@@ -206,6 +245,7 @@ private class ViewportTouchController(
                         activeGizmoAxis = hitAxis
                         renderer.activeGizmoAxis = hitAxis
                         movedBeyondSlop = true
+                        renderer.requestRender()
                         return true
                     }
                 }
@@ -241,13 +281,15 @@ private class ViewportTouchController(
                     val dx = midX - lastMidX
                     val dy = midY - lastMidY
                     val orbitSens = getOrbitSensitivity().coerceIn(0.2f, 3.0f)
-                    if (absVal(dx) > 0.25f || absVal(dy) > 0.25f) {
+                    if (abs(dx) > 0.25f || abs(dy) > 0.25f) {
                         renderer.camera.pan(dx * orbitSens, dy * orbitSens)
+                        renderer.requestRender()
                     }
                     if (lastSpan > 1f) {
                         val scale = span / lastSpan
-                        if (absVal(scale - 1f) > 0.002f) {
+                        if (abs(scale - 1f) > 0.002f) {
                             renderer.camera.zoom(scale)
+                            renderer.requestRender()
                         }
                     }
 
@@ -273,9 +315,42 @@ private class ViewportTouchController(
                         GestureMode.SCULPT -> {
                             val nodeId = activeSculptNodeId
                             if (nodeId != null) {
-                                val hit = renderer.pickMeshHit(nodeId, x, y)
+                                val brush = renderer.sculptBrush
+                                val isPlaneDragBrush = brush == com.logosforgestudios.romodel.engine.scene.SculptBrush.GRAB ||
+                                    brush == com.logosforgestudios.romodel.engine.scene.SculptBrush.SNAKE_HOOK
+                                if (isPlaneDragBrush) {
+                                    val pp = sculptGrabPlanePoint
+                                    val pn = sculptGrabPlaneNormal
+                                    if (pp != null && pn != null) {
+                                        val ray = renderer.camera.screenToRay(x, y, renderer.viewportWidth, renderer.viewportHeight)
+                                        val denom = ray.direction.dot(pn)
+                                        if (abs(denom) > 1e-4f) {
+                                            val t = (pp - ray.origin).dot(pn) / denom
+                                            if (t > 0f) {
+                                                val planeHit = ray.pointAt(t)
+                                                renderer.sculptCursor = ViewportRenderer.SculptCursorState(
+                                                    worldPos = planeHit,
+                                                    worldNormal = sculptLastNormal,
+                                                    nodeId = nodeId
+                                                )
+                                                renderer.requestRender()
+                                                onSculptDab(nodeId, planeHit, sculptLastNormal, false)
+                                                return true
+                                            }
+                                        }
+                                    }
+                                }
+                                val sessionHandle = if (renderer.activeSculptNodeId == nodeId) renderer.activeSculptSessionHandle else 0L
+                                val hit = renderer.pickMeshHitDetailed(nodeId, x, y, sessionHandle)
                                 if (hit != null) {
-                                    onSculptStroke(nodeId, hit)
+                                    sculptLastNormal = hit.worldNormal
+                                    renderer.sculptCursor = ViewportRenderer.SculptCursorState(
+                                        worldPos = hit.worldPos,
+                                        worldNormal = hit.worldNormal,
+                                        nodeId = nodeId
+                                    )
+                                    renderer.requestRender()
+                                    onSculptDab(nodeId, hit.worldPos, hit.worldNormal, false)
                                 }
                             }
                         }
@@ -288,8 +363,9 @@ private class ViewportTouchController(
                                 } else {
                                     renderer.computeAxisDragDelta(activeGizmoAxis, dx, dy)
                                 }
-                                if (absVal(delta) > 1e-5f) {
+                                if (abs(delta) > 1e-5f) {
                                     onGizmoDrag(activeGizmoAxis, delta, tool)
+                                    renderer.requestRender()
                                 }
                             }
                         }
@@ -298,6 +374,7 @@ private class ViewportTouchController(
                             if (movedBeyondSlop) {
                                 val orbitSens = getOrbitSensitivity().coerceIn(0.2f, 3.0f)
                                 renderer.camera.orbit(dx * orbitSens, dy * orbitSens)
+                                renderer.requestRender()
                             }
                         }
 
@@ -309,7 +386,6 @@ private class ViewportTouchController(
 
             MotionEvent.ACTION_POINTER_UP -> {
                 if (mode == GestureMode.TWO_FINGER_NAV && event.pointerCount <= 2) {
-                    // Transition cleanly back to idle until remaining finger lifts to avoid jump
                     mode = GestureMode.NONE
                 }
                 return true
@@ -326,6 +402,7 @@ private class ViewportTouchController(
                 if (isTap) {
                     val hitNodeId = renderer.pickNodeAt(event.x, event.y)
                     onSelectNode(hitNodeId)
+                    renderer.requestRender()
                 }
                 return true
             }
@@ -344,11 +421,14 @@ private class ViewportTouchController(
             renderer.activeGizmoAxis = -1
             activeGizmoAxis = -1
             onGizmoDragEnd()
+            renderer.requestRender()
         } else if (mode == GestureMode.SCULPT) {
             activeSculptNodeId = null
+            sculptGrabPlanePoint = null
+            sculptGrabPlaneNormal = null
+            renderer.sculptIsStrokeActive = false
             onSculptStrokeEnd()
+            renderer.requestRender()
         }
     }
-
-    private fun absVal(v: Float): Float = if (v < 0f) -v else v
 }
