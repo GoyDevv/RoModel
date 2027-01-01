@@ -75,7 +75,7 @@ jobs:
         run: |
           gradle :app:testDebugUnitTest :app:assembleRelease :app:assembleDebug --no-daemon
 
-      - name: Stage and verify release artifacts
+      - name: Stage, verify, and checksum release artifacts
         id: stage
         run: |
           mkdir -p dist
@@ -84,28 +84,37 @@ jobs:
             APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
             "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
             cp app/build/outputs/apk/release/app-release.apk "dist/RoModel-${RELEASE_TAG}-release.apk"
-            echo "release_apk=dist/RoModel-${RELEASE_TAG}-release.apk" >> "$GITHUB_OUTPUT"
+            echo "release_apk=RoModel-${RELEASE_TAG}-release.apk" >> "$GITHUB_OUTPUT"
           elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
             cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/RoModel-${RELEASE_TAG}-release-unsigned.apk"
-            echo "release_apk=dist/RoModel-${RELEASE_TAG}-release-unsigned.apk" >> "$GITHUB_OUTPUT"
+            echo "release_apk=RoModel-${RELEASE_TAG}-release-unsigned.apk" >> "$GITHUB_OUTPUT"
           else
             echo "::error::Expected release APK was not found in app/build/outputs/apk/release/"
             exit 1
           fi
+          (
+            cd dist
+            : > SHA256SUMS.txt
+            for apk in *.apk; do
+              sha256sum "$apk" > "${apk}.sha256"
+              cat "${apk}.sha256" >> SHA256SUMS.txt
+            done
+          )
           ls -lh dist/
+          cat dist/SHA256SUMS.txt
 
       - name: Remove temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/rublend-release.keystore"
 
-      - name: Upload APKs to GitHub Release
+      - name: Upload APKs and SHA-256 checksums to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --title "RoModel ${RELEASE_TAG}" --generate-notes
           fi
-          gh release upload "$RELEASE_TAG" dist/*.apk --clobber
+          gh release upload "$RELEASE_TAG" dist/*.apk dist/*.sha256 dist/SHA256SUMS.txt --clobber
           {
             echo "### RoModel ${RELEASE_TAG} Artifacts Uploaded"
             echo ""
@@ -115,4 +124,9 @@ jobs:
               echo "- Unsigned release APK: \`RoModel-${RELEASE_TAG}-release-unsigned.apk\` (configure \`RUBLEND_KEYSTORE_BASE64\`, \`RUBLEND_KEYSTORE_PASSWORD\`, \`RUBLEND_KEY_ALIAS\`, and \`RUBLEND_KEY_PASSWORD\` secrets to publish a signed release APK)"
             fi
             echo "- Debug APK: \`RoModel-${RELEASE_TAG}-debug.apk\`"
+            echo "- Checksums: \`*.sha256\` and \`SHA256SUMS.txt\`"
+            echo ""
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

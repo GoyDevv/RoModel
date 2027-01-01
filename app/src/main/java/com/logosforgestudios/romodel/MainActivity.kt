@@ -28,9 +28,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,12 +44,17 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.logosforgestudios.romodel.engine.io.ProjectStorage
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
+import com.logosforgestudios.romodel.engine.update.AppUpdater
+import com.logosforgestudios.romodel.engine.update.ReleaseInfo
+import com.logosforgestudios.romodel.engine.update.UpdateCheckResult
 import com.logosforgestudios.romodel.ui.hub.ProjectHubScreen
 import com.logosforgestudios.romodel.ui.settings.SettingsScreen
 import com.logosforgestudios.romodel.ui.setup.SetupScreen
 import com.logosforgestudios.romodel.ui.studio.StudioScreen
 import com.logosforgestudios.romodel.ui.studio.StudioViewModel
 import com.logosforgestudios.romodel.ui.theme.RoModelTheme
+import com.logosforgestudios.romodel.ui.update.UpdateDialog
+import kotlinx.coroutines.launch
 import java.io.File
 
 private const val CRASH_FILE = "last_crash.txt"
@@ -141,6 +148,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun RoModelRoot() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val studioViewModel: StudioViewModel = viewModel()
 
     var settings by remember {
@@ -149,6 +157,45 @@ private fun RoModelRoot() {
     var activeProjectId by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var crashText by remember { mutableStateOf(readLastCrash(context)) }
+
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusLabel by remember { mutableStateOf<String?>(null) }
+    var activeUpdateDialog by remember { mutableStateOf<Pair<ReleaseInfo, Boolean>?>(null) }
+    var autoCheckedOnce by remember { mutableStateOf(false) }
+
+    val runUpdateCheck: (Boolean) -> Unit = { userInitiated ->
+        if (!isCheckingUpdate) {
+            isCheckingUpdate = true
+            if (userInitiated) updateStatusLabel = "Checking GitHub Releases..."
+            scope.launch {
+                when (val result = AppUpdater.checkForUpdate()) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        updateStatusLabel = "Update available: ${result.release.tagName}"
+                        activeUpdateDialog = result.release to true
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        updateStatusLabel = "Up to date (v${result.currentVersion})"
+                        if (userInitiated && result.latestRelease != null) {
+                            activeUpdateDialog = result.latestRelease to false
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        if (userInitiated) {
+                            updateStatusLabel = result.message
+                        }
+                    }
+                }
+                isCheckingUpdate = false
+            }
+        }
+    }
+
+    LaunchedEffect(settings.setupComplete) {
+        if (settings.setupComplete && !autoCheckedOnce) {
+            autoCheckedOnce = true
+            runUpdateCheck(false)
+        }
+    }
 
     BackHandler(enabled = showSettings) {
         showSettings = false
@@ -239,10 +286,22 @@ private fun RoModelRoot() {
                             settings = updatedSettings
                             studioViewModel.applySettings(updatedSettings)
                         },
+                        isCheckingUpdate = isCheckingUpdate,
+                        updateStatusLabel = updateStatusLabel,
+                        onCheckForUpdates = { runUpdateCheck(true) },
                         onBack = { showSettings = false }
                     )
                 }
             }
+        }
+
+        activeUpdateDialog?.let { (release, available) ->
+            UpdateDialog(
+                release = release,
+                currentVersion = BuildConfig.VERSION_NAME,
+                isUpdateAvailable = available,
+                onDismiss = { activeUpdateDialog = null }
+            )
         }
 
         crashText?.let { text ->

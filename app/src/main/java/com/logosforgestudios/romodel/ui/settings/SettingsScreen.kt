@@ -39,7 +39,10 @@ import androidx.compose.material.icons.rounded.DisplaySettings
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -72,6 +75,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.logosforgestudios.romodel.BuildConfig
 import com.logosforgestudios.romodel.engine.scene.FilamentQuality
 import com.logosforgestudios.romodel.engine.scene.FilamentShadowType
 import com.logosforgestudios.romodel.engine.scene.RenderEngine
@@ -129,6 +133,9 @@ private val OUTLINE_COLOR_SWATCHES = listOf(
 fun SettingsScreen(
     settings: StudioSettings,
     onSettingsChanged: (StudioSettings) -> Unit,
+    isCheckingUpdate: Boolean = false,
+    updateStatusLabel: String? = null,
+    onCheckForUpdates: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var selectedCategory by remember { mutableStateOf(SettingsCategory.VIDEO_GRAPHICS) }
@@ -232,7 +239,11 @@ fun SettingsScreen(
                             onSettingsChanged = onSettingsChanged
                         )
 
-                        SettingsCategory.SYSTEM_MEMORY -> SystemMemoryPane()
+                        SettingsCategory.SYSTEM_MEMORY -> SystemMemoryPane(
+                            isCheckingUpdate = isCheckingUpdate,
+                            updateStatusLabel = updateStatusLabel,
+                            onCheckForUpdates = onCheckForUpdates
+                        )
                     }
                 }
             }
@@ -1123,7 +1134,11 @@ private fun readMemorySnapshot(context: Context): MemorySnapshot {
 }
 
 @Composable
-private fun SystemMemoryPane() {
+private fun SystemMemoryPane(
+    isCheckingUpdate: Boolean = false,
+    updateStatusLabel: String? = null,
+    onCheckForUpdates: () -> Unit = {}
+) {
     val context = LocalContext.current
     val dm = context.resources.displayMetrics
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -1157,8 +1172,54 @@ private fun SystemMemoryPane() {
     ) {
         SettingsPaneHeader(
             title = "System & Memory",
-            subtitle = "Live app heap usage, device RAM telemetry, native C++17 engine diagnostics, and screen metrics."
+            subtitle = "App updates, live app heap usage, device RAM telemetry, native C++17 engine diagnostics, and screen metrics."
         )
+
+        // App Version & In-App Updates (GitHub Releases + SHA-256)
+        SettingsCard(
+            title = "App Version & Updates",
+            subtitle = "RoModel v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • Checks GitHub Releases with SHA-256 verification."
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = updateStatusLabel ?: "Install signed updates directly inside RoModel.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = onCheckForUpdates,
+                    enabled = !isCheckingUpdate,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    if (isCheckingUpdate) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isCheckingUpdate) "Checking..." else "Check for Updates",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
 
         // Memory Consumption Monitor
         SettingsCard(
