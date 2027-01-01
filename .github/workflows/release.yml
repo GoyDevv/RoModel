@@ -1,0 +1,118 @@
+name: Build & Release APK
+
+on:
+  push:
+    tags:
+      - "[0-9]*"
+      - "v[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach APKs to (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      KEYSTORE_FILE: ${{ runner.temp }}/rublend-release.keystore
+
+    steps:
+      - name: Checkout target tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK, NDK, and CMake
+        run: |
+          SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK_MANAGER" --licenses > /dev/null
+          "$SDK_MANAGER" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.0.12077973" \
+            "cmake;3.22.1"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Configure release signing if secrets are present
+        id: signing
+        env:
+          RUBLEND_KEYSTORE_BASE64: ${{ secrets.RUBLEND_KEYSTORE_BASE64 }}
+          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
+          RUBLEND_KEY_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
+          RUBLEND_KEY_PASSWORD: ${{ secrets.RUBLEND_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RUBLEND_KEYSTORE_BASE64" ]; then
+            printf '%s' "$RUBLEND_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "RUBLEND_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "Release signing enabled using RUBLEND_KEYSTORE_BASE64 secret."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RUBLEND_KEYSTORE_BASE64 is not set. Building unsigned release APK + installable debug APK."
+          fi
+
+      - name: Run unit tests and build APKs
+        env:
+          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
+          RUBLEND_KEY_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS || 'logosforgestudios' }}
+          RUBLEND_KEY_PASSWORD: ${{ secrets.RUBLEND_KEY_PASSWORD }}
+        run: |
+          gradle :app:testDebugUnitTest :app:assembleRelease :app:assembleDebug --no-daemon
+
+      - name: Stage and verify release artifacts
+        id: stage
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/RoModel-${RELEASE_TAG}-debug.apk"
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+            "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+            cp app/build/outputs/apk/release/app-release.apk "dist/RoModel-${RELEASE_TAG}-release.apk"
+            echo "release_apk=dist/RoModel-${RELEASE_TAG}-release.apk" >> "$GITHUB_OUTPUT"
+          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/RoModel-${RELEASE_TAG}-release-unsigned.apk"
+            echo "release_apk=dist/RoModel-${RELEASE_TAG}-release-unsigned.apk" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Expected release APK was not found in app/build/outputs/apk/release/"
+            exit 1
+          fi
+          ls -lh dist/
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$KEYSTORE_FILE"
+
+      - name: Upload APKs to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "RoModel ${RELEASE_TAG}" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" dist/*.apk --clobber
+          {
+            echo "### RoModel ${RELEASE_TAG} Artifacts Uploaded"
+            echo ""
+            if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+              echo "- Signed release APK: \`RoModel-${RELEASE_TAG}-release.apk\` (verified with \`apksigner\`)"
+            else
+              echo "- Unsigned release APK: \`RoModel-${RELEASE_TAG}-release-unsigned.apk\` (configure \`RUBLEND_KEYSTORE_BASE64\`, \`RUBLEND_KEYSTORE_PASSWORD\`, \`RUBLEND_KEY_ALIAS\`, and \`RUBLEND_KEY_PASSWORD\` secrets to publish a signed release APK)"
+            fi
+            echo "- Debug APK: \`RoModel-${RELEASE_TAG}-debug.apk\`"
+          } >> "$GITHUB_STEP_SUMMARY"
